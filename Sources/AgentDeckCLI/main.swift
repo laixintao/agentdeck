@@ -66,7 +66,7 @@ do {
         if args.contains("--json") { print(String(decoding: try JSONEncoder().encode(scan.panes), as: UTF8.self)) }
         else {
             for pane in scan.panes {
-                print("\(pane.kind.title)\t\(pane.location)\t\(ScreenSignal.read(pane.output, kind: pane.kind)?.status.title ?? "观察中")\t\(pane.directory)")
+                print("\(pane.kind.title)\t\(pane.location)\t\(ScreenSignal.read(pane)?.status.title ?? "观察中")\t\(pane.directory)")
             }
         }
         if !scan.errors.isEmpty { FileHandle.standardError.write(Data((scan.errors.joined(separator: "\n") + "\n").utf8)); exit(1) }

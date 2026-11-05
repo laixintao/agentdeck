@@ -202,6 +202,49 @@ final class MonitorTests: XCTestCase {
         _ = monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(2))
         XCTAssertEqual(monitor.records[p.id]?.status, .offline)
     }
+    func testRediscoveredPaneRecoversEvenWhenItsEventAndScreenHaveNotChanged() {
+        for status in [AgentStatus.working, .completed, .waiting] {
+            var monitor = Monitor(); var p = pane("› prompt")
+            p.sessionEvent = AgentEvent(paneKey: p.id, date: start, status: status, summary: "Session state")
+            _ = monitor.ingest(scan([p]), events: [], now: start)
+            _ = monitor.ingest(scan([]), events: [], now: start.addingTimeInterval(1))
+            XCTAssertFalse(monitor.records[p.id]!.isVisible(at: start))
+            _ = monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(3600))
+            XCTAssertEqual(monitor.records[p.id]?.status, status)
+            XCTAssertTrue(monitor.records[p.id]!.isVisible(at: start.addingTimeInterval(3600)))
+        }
+    }
+    func testAgentRestartInTheSameShellDoesNotStayHidden() {
+        var monitor = Monitor(); var p = pane("› prompt")
+        _ = monitor.ingest(scan([p]), events: [], now: start)
+        p.agentRunning = false
+        _ = monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(1))
+        p.agentRunning = true
+        _ = monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(2))
+        XCTAssertEqual(monitor.records[p.id]?.status, .idle)
+        XCTAssertTrue(monitor.records[p.id]!.isVisible(at: start))
+    }
+    func testActionRequiredTitleOverridesBusyFooterAndRetainsSessionIdentity() {
+        var monitor = Monitor(); var p = pane("Working (esc to interrupt)\n› prompt")
+        p.terminalTitle = "[ ! ] Action Required | Review | project"
+        p.sessionEvent = AgentEvent(paneKey: p.id, date: start, status: .working, summary: "Started")
+        _ = monitor.ingest(scan([p]), events: [], now: start)
+        XCTAssertEqual(monitor.records[p.id]?.status, .waiting)
+        p.terminalTitle = "[ . ] Action Required | Review | project"
+        _ = monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(0.5))
+        XCTAssertEqual(monitor.records[p.id]?.status, .waiting)
+        p.terminalTitle = "⠸ Review | project"
+        _ = monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(1))
+        XCTAssertEqual(monitor.records[p.id]?.status, .working)
+    }
+    func testQuestionDialogsAreNotWorkingJustBecauseEscapeCancelsThem() {
+        for (kind, footer) in [(AgentKind.claude, "Enter to select · Tab/Arrow keys to navigate · Esc to cancel"),
+                               (.codex, "Enter to submit · Tab to navigate · Esc to cancel"),
+                               (.codex, "enter to submit all · ←/→ to navigate questions · esc to interrupt")] {
+            XCTAssertEqual(ScreenSignal.read("Which option?\n❯ 1. First\n2. Second\n" + footer, kind: kind)?.status, .waiting)
+        }
+        XCTAssertEqual(ScreenSignal.read("Old question\nEnter to select · Esc to cancel\n" + Array(repeating: "output\n", count: 20).joined() + "Working (esc to interrupt)", kind: .claude)?.status, .working)
+    }
     func testNewestHookWinsEvenWithUnorderedFiles() {
         var monitor = Monitor(); let p = pane()
         let completed = AgentEvent(paneKey: p.id, date: start, status: .completed, summary: "Done")

@@ -6,6 +6,9 @@ public struct ScanResult: Sendable {
     public var errors: [String]
     public var successfulSockets: Set<String>
     public var socketCount: Int
+    public init(panes: [Pane], errors: [String], successfulSockets: Set<String>, socketCount: Int) {
+        self.panes = panes; self.errors = errors; self.successfulSockets = successfulSockets; self.socketCount = socketCount
+    }
 }
 
 public struct ProcessEntry: Sendable {
@@ -112,9 +115,14 @@ public struct Tmux: Sendable {
         var result = ScanResult(panes: [], errors: [], successfulSockets: [], socketCount: 0)
         guard FileManager.default.isExecutableFile(atPath: executable) else { result.errors = ["找不到 tmux。请安装：brew install tmux，或在设置中指定路径。"]; return result }
         var processes = [ProcessEntry]()
+        var processesOK = false
         do {
             let ps = try Command.run("/bin/ps", ["-axo", "pid=,ppid=,command="])
-            if ps.status == 0 { processes = ProcessEntry.parse(ps.stdout) } else { result.errors.append("进程树读取失败：\(ps.stderr)") }
+            if ps.status == 0 {
+                processes = ProcessEntry.parse(ps.stdout)
+                processesOK = !processes.isEmpty
+                if !processesOK { result.errors.append("进程树为空；保留上次 Agent 状态。") }
+            } else { result.errors.append("进程树读取失败：\(ps.stderr)") }
         } catch { result.errors.append(error.localizedDescription) }
         let sockets = onlySockets?.map(Self.canonicalSocket) ?? Self.sockets(extra: extraSockets)
         result.socketCount = sockets.count
@@ -122,13 +130,20 @@ public struct Tmux: Sendable {
             do {
                 let text = try call(["list-panes", "-a", "-F", Self.format], socket: socket)
                 let lines = text.components(separatedBy: "\n").filter { !$0.isEmpty }
-                if lines.contains(where: { Self.fields($0) == nil }) {
+                if lines.isEmpty || lines.contains(where: { Self.fields($0) == nil }) {
                     result.errors.append("\(URL(fileURLWithPath: socket).lastPathComponent)：tmux 返回了无法解析的 pane 数据；保留上次状态。")
                 } else {
                     result.successfulSockets.insert(socket)
                 }
                 for line in lines {
                     guard var pane = Self.parse(line, socket: socket, processes: processes, tracked: tracked) else { continue }
+                    // ps and tmux are separate snapshots. Missing process information
+                    // is not evidence that a known agent has returned to its shell.
+                    if tracked[pane.id] != nil, !pane.dead,
+                       !processesOK || !processes.contains(where: { $0.pid == pane.pid }) {
+                        result.successfulSockets.remove(socket)
+                        continue
+                    }
                     if !pane.dead, let agent = ProcessEntry.interactiveAgent(root: pane.pid, kind: pane.kind, entries: processes) {
                         pane.agentPID = agent.pid
                         pane.agentStartedAt = Self.processStart(agent.pid)
@@ -142,6 +157,7 @@ public struct Tmux: Sendable {
                     }
                     result.panes.append(pane)
                 }
+                if !processesOK { result.successfulSockets.remove(socket) }
             } catch {
                 let message = error.localizedDescription
                 if message.contains("no server running") || message.contains("No such file") || message.contains("Connection refused") { result.successfulSockets.insert(socket) }

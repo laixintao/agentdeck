@@ -3,10 +3,21 @@ import Foundation
 public struct ScreenSignal: Equatable, Sendable {
     public var status: AgentStatus
     public var reason: String
-    public static func read(_ output: String, kind: AgentKind) -> Self? {
+    public static func read(_ pane: Pane) -> Self? {
+        read(pane.output, kind: pane.kind, terminalTitle: pane.terminalTitle)
+    }
+    public static func read(_ output: String, kind: AgentKind, terminalTitle: String? = nil) -> Self? {
+        if kind == .codex, CodexSessionIndex.needsAttention(title: terminalTitle) {
+            return Self(status: .waiting, reason: "Agent 请求回答或批准 · 终端标题")
+        }
         let lines = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
         let tail = lines.suffix(14).joined(separator: "\n")
         // Only inspect the current footer; never search old scrollback for an error or prompt.
+        let dialog = lines.suffix(5).joined(separator: "\n")
+        if (kind == .codex && dialog.contains("to submit") && (dialog.contains("to navigate questions") || dialog.contains("to navigate fields")))
+            || ([AgentKind.codex, .claude].contains(kind) && (dialog.contains("enter to select") || dialog.contains("enter to submit")) && (dialog.contains("esc to cancel") || dialog.contains("esc to exit"))) {
+            return Self(status: .waiting, reason: "Agent 有问题等待回答 · 屏幕识别")
+        }
         if kind == .codex, tail.contains("queued follow-up inputs"), tail.contains("to answer"),
            tail.range(of: #"(?m)^[\s?│└•]*[1-9][0-9]* questions?\s*$"#, options: .regularExpression) != nil {
             return Self(status: .waiting, reason: "Agent 有问题等待回答 · 屏幕识别")
@@ -38,6 +49,12 @@ public struct Monitor: Sendable {
         for pane in scan.panes {
             let existed = records[pane.id] != nil
             var record = records[pane.id] ?? AgentRecord(pane: pane, now: now)
+            // A transient missing snapshot, or an agent restarted in the same shell,
+            // must not leave a rediscovered live pane permanently filtered as offline.
+            // Reapply even the same lifecycle event when rebuilding this baseline.
+            if (!record.isPresent || record.status == .offline), pane.agentRunning, !pane.dead {
+                record = AgentRecord(pane: pane, now: now)
+            }
             if let previousSession = record.lastSessionID, let currentSession = pane.sessionID, previousSession != currentSession {
                 record = AgentRecord(pane: pane, now: now)
             }
@@ -77,7 +94,7 @@ public struct Monitor: Sendable {
                 record.status = .offline; record.reason = "Agent 进程已退出；未收到完成信号"
             } else if !pane.captureOK {
                 record.reason = "暂时无法读取终端；保留上次状态"
-            } else if let signal = ScreenSignal.read(pane.output, kind: pane.kind) {
+            } else if let signal = ScreenSignal.read(pane) {
                 if signal.status == .idle {
                     if [.unknown, .idle].contains(record.status) {
                         record.status = .idle; record.reason = signal.reason
@@ -88,7 +105,7 @@ public struct Monitor: Sendable {
                 } else if signal.status == .waiting {
                     record.status = signal.status; record.reason = signal.reason
                 } else if ![.completed, .failed].contains(record.status)
-                            || (pane.sessionEvent == nil && changed && ScreenSignal.read(record.pane.output, kind: pane.kind)?.status == .idle) {
+                            || (pane.sessionEvent == nil && changed && ScreenSignal.read(record.pane)?.status == .idle) {
                     record.status = signal.status; record.reason = signal.reason
                 }
             } else if changed && existed && ![.completed, .failed, .waiting].contains(record.status) {
@@ -97,7 +114,7 @@ public struct Monitor: Sendable {
             // A live question takes priority over a simultaneous terminal start
             // event. Gateway status remains authoritative for GUI sessions.
             if pane.reportedStatus == nil, !pane.dead, pane.agentRunning, pane.captureOK,
-               let signal = ScreenSignal.read(pane.output, kind: pane.kind), signal.status == .waiting,
+               let signal = ScreenSignal.read(pane), signal.status == .waiting,
                !freshEvent || event?.status == .working {
                 record.status = .waiting; record.reason = signal.reason
             }

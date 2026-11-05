@@ -3,6 +3,12 @@ import SQLite3
 
 /// Resolves a Codex TUI through its own terminal title, even when its daemon is shared.
 enum CodexSessionIndex {
+    // Both phases of the TUI's blinking attention indicator refer to the same thread.
+    static let attentionPrefixes = ["[ ! ] Action Required", "[ . ] Action Required"]
+    static func needsAttention(title: String?) -> Bool {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return attentionPrefixes.contains { title == $0 || title.hasPrefix($0 + " | ") }
+    }
     struct Session: Equatable {
         var id: String
         var rollout: URL
@@ -64,6 +70,10 @@ enum CodexSessionIndex {
         let suffix = " | " + URL(fileURLWithPath: directory).lastPathComponent
         guard title.hasSuffix(suffix) else { return nil }
         title.removeLast(suffix.count)
+        for prefix in attentionPrefixes where title.hasPrefix(prefix + " | ") {
+            title.removeFirst(prefix.count + 3)
+            break
+        }
         // Codex prefixes its active title with a braille spinner. Removing the
         // spinner only resolves identity; it is never a completion signal.
         if let first = title.unicodeScalars.first, (0x2800...0x28ff).contains(first.value), title.dropFirst().hasPrefix(" ") {

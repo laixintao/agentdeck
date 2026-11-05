@@ -42,6 +42,22 @@ enum RuntimeVerification {
                 }
                 guard let record else { throw DeckError.message("Native store did not discover test agent") }
                 checks["discovery"] = "passed"
+                // Deliver the same notification as macOS wake while a refresh is
+                // pending. A new generation must finish and keep the agent visible.
+                while store.refreshing { try await Task.sleep(for: .milliseconds(20)) }
+                let beforeWake = store.records.first { $0.id == record.id }!.lastSeen
+                let previousScan = Task { await store.refresh() }
+                await Task.yield()
+                NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+                await previousScan.value
+                for _ in 0..<100 {
+                    if !store.refreshing, let recovered = store.live.first(where: { $0.id == record.id }), recovered.lastSeen > beforeWake { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                guard !store.refreshing, let recovered = store.live.first(where: { $0.id == record.id }), recovered.lastSeen > beforeWake else {
+                    throw DeckError.message("Monitoring did not recover after wake")
+                }
+                checks["wakeDuringRefresh"] = "passed"
                 store.openAgent(record.id)
                 try await Task.sleep(for: .milliseconds(400))
                 @MainActor func messageField(in view: NSView) -> NSTextField? {

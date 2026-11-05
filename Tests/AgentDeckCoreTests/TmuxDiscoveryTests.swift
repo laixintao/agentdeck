@@ -54,4 +54,58 @@ final class TmuxDiscoveryTests: XCTestCase {
         XCTAssertFalse(scan.errors.isEmpty, "Malformed output must be visible in connection status")
         XCTAssertFalse(scan.successfulSockets.contains(Tmux.canonicalSocket(socket)), "An invalid scan is not evidence that sessions closed")
     }
+    func testEmptySuccessfulCommandIsNotEvidenceThatAllSessionsClosed() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ad-empty-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("tmux")
+        try "#!/bin/sh\nexit 0\n".write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let socket = root.appendingPathComponent("socket").path
+        let scan = Tmux(executable: executable.path).scan(onlySockets: [socket])
+        XCTAssertFalse(scan.errors.isEmpty)
+        XCTAssertFalse(scan.successfulSockets.contains(Tmux.canonicalSocket(socket)))
+    }
+    func testMissingProcessSnapshotPreservesTrackedPane() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ad-process-race-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("tmux"), socket = root.appendingPathComponent("socket").path
+        // A non-existent PID models a pane created after ps took its snapshot.
+        let row = ["1", "test", "0", "%0", "2147483647", "zsh", "/tmp", "", "", "0", "", ""].joined(separator: Tmux.separator)
+        try ("#!/bin/sh\nprintf '%s\\n' " + Command.quote(row) + "\n").write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        FileManager.default.createFile(atPath: socket, contents: Data())
+        let key = "\(Tmux.canonicalSocket(socket))|1|%0|2147483647"
+        let scan = Tmux(executable: executable.path).scan(tracked: [key: .codex], onlySockets: [socket], captureOutput: false)
+        XCTAssertTrue(scan.panes.isEmpty)
+        XCTAssertFalse(scan.successfulSockets.contains(Tmux.canonicalSocket(socket)), "Missing ps data must not hide the previously detected agent")
+    }
+
+    func testClosingOneSessionKeepsOthersAndDetectsNewSession() throws {
+        guard ProcessInfo.processInfo.environment["AGENTDECK_INTEGRATION"] == "1" else { throw XCTSkip("Requires isolated tmux") }
+        let root = URL(fileURLWithPath: "/private/tmp/ad-sessions-" + String(UUID().uuidString.prefix(8)))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let client = Tmux(), socket = root.appendingPathComponent("socket").path
+        defer { _ = try? client.call(["kill-server"], socket: socket); try? FileManager.default.removeItem(at: root) }
+        let boot = try Command.run(client.executable, ["-u", "-f", "/dev/null", "-S", socket, "new-session", "-d", "-s", "first", "/bin/sleep 60"])
+        XCTAssertEqual(boot.status, 0, boot.stderr)
+        _ = try client.call(["set-option", "-p", "-t", "first:", "@agentdeck_kind", "custom"], socket: socket)
+        _ = try client.call(["new-session", "-d", "-s", "second", "/bin/sleep 60"], socket: socket)
+        _ = try client.call(["set-option", "-p", "-t", "second:", "@agentdeck_kind", "custom"], socket: socket)
+        let initial = client.scan(onlySockets: [socket], captureOutput: false)
+        XCTAssertTrue(initial.errors.isEmpty)
+        XCTAssertEqual(initial.panes.count, 2)
+        let tracked = Dictionary(uniqueKeysWithValues: initial.panes.map { ($0.id, $0.kind) })
+        var monitor = Monitor()
+        _ = monitor.ingest(initial, events: [])
+        _ = try client.call(["kill-session", "-t", "first"], socket: socket)
+        let afterExit = client.scan(tracked: tracked, onlySockets: [socket], captureOutput: false)
+        _ = monitor.ingest(afterExit, events: [])
+        XCTAssertEqual(monitor.records.values.filter { $0.isVisible(at: Date()) }.map { $0.pane.session }, ["second"])
+        _ = try client.call(["new-session", "-d", "-s", "third", "/bin/sleep 60"], socket: socket)
+        _ = try client.call(["set-option", "-p", "-t", "third:", "@agentdeck_kind", "custom"], socket: socket)
+        _ = monitor.ingest(client.scan(tracked: tracked, onlySockets: [socket], captureOutput: false), events: [])
+        XCTAssertEqual(Set(monitor.records.values.filter { $0.isVisible(at: Date()) }.map { $0.pane.session }), ["second", "third"])
+    }
 }

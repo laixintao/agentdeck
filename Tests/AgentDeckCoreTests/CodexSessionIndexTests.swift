@@ -42,6 +42,8 @@ final class CodexSessionIndexTests: XCTestCase {
         let second = try session(name: "Review tests")
         try session(name: "Build app", cwd: "/other/shared-project")
         XCTAssertEqual(CodexSessionIndex.resolve(title: "⠸ Build app | shared-project", directory: directory, root: root), first)
+        XCTAssertEqual(CodexSessionIndex.resolve(title: "[ ! ] Action Required | Build app | shared-project", directory: directory, root: root), first)
+        XCTAssertEqual(CodexSessionIndex.resolve(title: "[ . ] Action Required | Build app | shared-project", directory: directory, root: root), first)
         XCTAssertEqual(CodexSessionIndex.resolve(title: "Review tests | shared-project", directory: directory, root: root), second)
         XCTAssertNil(CodexSessionIndex.resolve(title: "Unrelated | shared-project", directory: directory, root: root))
         XCTAssertNil(CodexSessionIndex.resolve(title: "Build app | wrong-project", directory: directory, root: root))

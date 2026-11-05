@@ -52,6 +52,8 @@ Claude 在空闲时自动压缩上下文产生的摘要和仅供 transcript 展�
 
 Codex 的 `Queued follow-up inputs` 中有待回答 question 时，即使同时显示 `Working`，图标也显示等待回答；回答后随终端状态恢复。
 
+支持 Codex 闪烁的 `Action Required` 标题和 Codex / Claude 的问题选择弹窗，等待回答时仍可关联 Codex 会话和 Context。电脑唤醒或解锁后立即重新扫描，忽略恢复前迟到的扫描结果；短暂离线的 pane 再次出现后会恢复显示。tmux 空响应或进程快照缺失不会被当成 Agent 已退出，关闭其他 tmux session 不影响存活会话的识别。
+
 ## Context 与实时输出
 
 - **Codex**：优先用终端当前会话标题和工作目录唯一匹配本机只读会话索引，并校验 rollout 日志中的会话 ID 和目录，支持多个终端共享 app-server daemon。旧版 CLI 可回退到交互进程直接打开的唯一 rollout 文件，不读取共享后台服务或嵌套 agent 的文件来猜测归属。重名、日志缺失或索引不一致时不匹配。读取 `last_token_usage.total_tokens / model_context_window`，不使用累计消耗。

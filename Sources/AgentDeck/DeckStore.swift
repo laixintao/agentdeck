@@ -23,12 +23,13 @@ final class DeckStore: NSObject, ObservableObject {
     @AppStorage("extraSockets") var extraSockets = ""
     @AppStorage("hermesHome") var hermesHome = "~/.hermes"
     private var monitor = Monitor()
-    private let hermesGateway = HermesGateway()
+    private var hermesGateway = HermesGateway()
     private var seen = Set<String>()
     private var loadedEvents = false
     private var latestEvents: [String: AgentEvent] = [:]
     private let persistence = EventStore()
     private var polling: Task<Void, Never>?
+    private var scanGeneration = UUID()
     var runtimeSockets: [String] = []
     let demo: Bool
     var hasAppBundle: Bool { Bundle.main.bundleURL.pathExtension == "app" }
@@ -40,13 +41,32 @@ final class DeckStore: NSObject, ObservableObject {
         if demo { loadDemo(); return }
         let saved = persistence.load(SavedState.self, name: "state.json") ?? SavedState()
         seen = saved.seen
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resumeMonitoring), name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resumeMonitoring), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshWhenActive), name: NSApplication.didBecomeActiveNotification, object: nil)
+        Task.detached(priority: .utility) { EventStore().prune() }
+        startPolling()
+    }
+    private func startPolling() {
         polling = Task { [weak self] in
-            await Task.detached(priority: .utility) { EventStore().prune() }.value
             while !Task.isCancelled {
                 await self?.refresh()
-                try? await Task.sleep(for: .seconds(2))
+                do { try await Task.sleep(for: .seconds(2)) } catch { break }
             }
         }
+    }
+    @objc private func resumeMonitoring(_ notification: Notification) {
+        guard !demo else { return }
+        // Sleep can strand an in-flight connection or timer. Start a new scan
+        // generation immediately; late results from the previous one are ignored.
+        polling?.cancel()
+        scanGeneration = UUID()
+        refreshing = false
+        hermesGateway = HermesGateway()
+        startPolling()
+    }
+    @objc private func refreshWhenActive(_ notification: Notification) {
+        if Date().timeIntervalSince(lastRefresh ?? .distantPast) > 10 { resumeMonitoring(notification) }
     }
     var tmux: Tmux { Tmux(executable: tmuxPath.isEmpty ? nil : tmuxPath) }
     var helper: String {
@@ -65,18 +85,27 @@ final class DeckStore: NSObject, ObservableObject {
     func refresh() async {
         guard !demo, !refreshing else { return }
         refreshing = true
+        let generation = scanGeneration
+        defer { if generation == scanGeneration { refreshing = false } }
         let client = tmux, extras = extraSockets.components(separatedBy: .newlines).filter { !$0.isEmpty } + runtimeSockets
         let tracked = Dictionary(uniqueKeysWithValues: records.filter { $0.pane.hermesSession == nil }.map { ($0.id, $0.pane.kind) })
         let disk = persistence
         let excluded = loadedEvents ? seen : []
-        async let guiScan = hermesGateway.scan(home: hermesHome)
-        var (scan, events) = await Task.detached(priority: .utility) {
+        let gateway = hermesGateway
+        async let guiScan = gateway.scan(home: hermesHome)
+        let (scan, events) = await Task.detached(priority: .utility) {
             (client.scan(extraSockets: extras, tracked: tracked), disk.read(excluding: excluded))
         }.value
-        let gui = await guiScan
-        scan.panes += gui.panes; scan.errors += gui.errors
-        scan.successfulSockets.formUnion(gui.successfulSources); events += gui.events
+        guard generation == scanGeneration, !Task.isCancelled else { return }
+        // Publish terminal results before awaiting the independent GUI connection.
         errors = scan.errors; socketCount = scan.socketCount
+        ingest(scan, events: events)
+        let gui = await guiScan
+        guard generation == scanGeneration, !Task.isCancelled else { return }
+        errors += gui.errors
+        ingest(ScanResult(panes: gui.panes, errors: gui.errors, successfulSockets: gui.successfulSources, socketCount: 0), events: gui.events)
+    }
+    private func ingest(_ scan: ScanResult, events: [AgentEvent]) {
         for event in events where latestEvents[event.paneKey].map({ $0.date <= event.date }) ?? true { latestEvents[event.paneKey] = event }
         _ = monitor.ingest(scan, events: Array(latestEvents.values))
         records = Array(monitor.records.values)
@@ -88,7 +117,6 @@ final class DeckStore: NSObject, ObservableObject {
         if !visible.contains(where: { $0.id == selection }) {
             showDetail = false; selection = visible.first?.id
         }
-        refreshing = false
     }
     func persist() {
         guard !demo else { return }
