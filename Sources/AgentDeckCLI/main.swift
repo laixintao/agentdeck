@@ -36,7 +36,7 @@ do {
         let key = try option("--key") ?? currentPaneKey()
         try EventStore().write(AgentEvent(paneKey: key, status: status, summary: "Agent 报告：\(status.title)"))
     case "run":
-        guard let delimiter = args.firstIndex(of: "--"), args.count > delimiter + 1 else { throw DeckError.message("run --kind codex|claude|hermes|custom [--title 名称] -- COMMAND [ARG…]") }
+        guard let delimiter = args.firstIndex(of: "--"), args.count > delimiter + 1 else { throw DeckError.message("run --kind codex|claude|hermes|agy|custom [--title 名称] -- COMMAND [ARG…]") }
         let options = Array(args[..<delimiter])
         let kind = AgentKind(rawValue: option("--kind", in: options) ?? "custom") ?? .custom
         let key = try currentPaneKey()
@@ -75,7 +75,7 @@ do {
         AgentDeck — local agent companion
           agentdeckctl scan [--json] [--socket PATH]
           agentdeckctl scan --hermes [--json] [--home PATH]
-          agentdeckctl run --kind codex|claude|hermes|custom [--title NAME] -- COMMAND [ARG…]
+          agentdeckctl run --kind codex|claude|hermes|agy|custom [--title NAME] -- COMMAND [ARG…]
           agentdeckctl event --state working|waiting|completed|failed|idle [--key PANE_KEY]
           agentdeckctl hermes-hook  (reads Hermes hook JSON from stdin)
 

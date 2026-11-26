@@ -43,7 +43,7 @@ final class AgentFloatingPanel: NSPanel {
             self.press = nil
             if press.dragging { onDrag?(frame.origin, true) }
             else { onClick?(event.locationInWindow) }
-        case .rightMouseDown:
+        case .rightMouseDown, .scrollWheel:
             onPress?()
             super.sendEvent(event)
         default:
@@ -92,6 +92,7 @@ final class FloatingAgentsController: NSObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let hosting = FloatingHostingView(rootView: FloatingAgentsView(store: store, layout: layout,
             onHome: { [weak self] in self?.openHome() }, onOpen: { [weak self] id in self?.open(id) }))
+        hosting.sizingOptions = [] // Only the controller may resize/reposition this panel.
         hosting.onHoverPoint = { [weak self] point in self?.hover(at: point) }
         panel.contentView = hosting
         preview.identifier = NSUserInterfaceItemIdentifier("AgentDeck.floatingPreview")
@@ -204,14 +205,16 @@ final class FloatingAgentsController: NSObject {
         guard suspensions.isEmpty, let store, let screen = NSScreen.screens.first else { panel.orderOut(nil); hidePreview(); return }
         let mainInFront = NSApp.isActive && !NSApp.isHidden && mainWindow?.isVisible == true && mainWindow?.isMiniaturized == false
         guard !mainInFront else { panel.orderOut(nil); hidePreview(); return }
-        let available = screen.frame
-        let columns = min(store.live.count, min(12, max(1, Int((available.width - 24 - FloatingMetrics.padding * 2 - FloatingMetrics.cell) / (FloatingMetrics.cell + FloatingMetrics.spacing)))))
-        let rows = max(1, min(4, Int(ceil(Double(store.live.count) / Double(max(1, columns))))))
-        if layout.columns != max(1, columns) { layout.columns = max(1, columns) }
-        let width = FloatingMetrics.length(columns + 1)
-        let height = FloatingMetrics.length(rows)
-        let origin = customOrigin ?? NSPoint(x: available.minX + 12, y: available.minY + 12)
-        let frame = clamped(NSRect(origin: origin, size: NSSize(width: width, height: height)))
+        let origin = customOrigin ?? NSPoint(x: screen.frame.minX + 12, y: screen.frame.minY + 12)
+        let available = NSScreen.screens.first(where: { $0.frame.contains(origin) })?.frame ?? screen.frame
+        // The strip shares the overview's visible records and stable ordering,
+        // but omits its reserved gaps. Only membership changes affect its width.
+        let desiredWidth = FloatingMetrics.length(store.visible.count + 1)
+        let room = available.maxX - 12 - max(origin.x, available.minX + 12)
+        let width = min(desiredWidth, max(FloatingMetrics.length(3), room))
+        let overflowing = desiredWidth > width
+        if layout.overflowing != overflowing { layout.overflowing = overflowing }
+        let frame = clamped(NSRect(origin: origin, size: NSSize(width: width, height: FloatingMetrics.length(1))))
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if forceOrder || !panel.isVisible { panel.orderFrontRegardless() }
         if let hoverID {
@@ -245,6 +248,7 @@ final class FloatingAgentsController: NSObject {
     }
     private func agent(at windowPoint: NSPoint) -> String? {
         let point = layoutPoint(windowPoint)
+        guard layout.viewportFrame.contains(point) else { return nil }
         return layout.frames.first(where: { $0.value.contains(point) })?.key
     }
     private func hover(at point: NSPoint?) {
@@ -278,9 +282,10 @@ final class FloatingAgentsController: NSObject {
         let x = min(max(panel.frame.minX + icon.minX - 8, bounds.minX), bounds.maxX - size.width)
         let above = panel.frame.maxY + 8
         let y = above + size.height <= bounds.maxY ? above : panel.frame.minY - size.height - 8
-        preview.setFrame(NSRect(x: x, y: min(max(y, bounds.minY), bounds.maxY - size.height), width: size.width, height: size.height), display: true)
+        let frame = NSRect(x: x, y: min(max(y, bounds.minY), bounds.maxY - size.height), width: size.width, height: size.height)
+        if preview.frame != frame { preview.setFrame(frame, display: true) }
         previewRecordID = id
-        preview.order(.above, relativeTo: panel.windowNumber)
+        if !preview.isVisible { preview.order(.above, relativeTo: panel.windowNumber) }
     }
     private func open(_ id: String) {
         hidePreview()
@@ -318,6 +323,78 @@ final class FloatingAgentsController: NSObject {
     }
 
     #if DEBUG
+    func verifyCompactStrip(snapshotDirectory: URL) async throws {
+        let fixtureStore = DeckStore(demo: true)
+        fixtureStore.records = []
+        let fixtures = (0..<100).map { index -> AgentRecord in
+            var pane = Pane(socket: "/tmp/floating-layout-fixture", serverPID: 1, session: "workspace", window: "2", paneID: "%\(index)", pid: index + 1, command: "fixture", directory: "/Projects/agent-\(index + 1)", title: "Agent \(index + 1)", kind: [.codex, .claude, .hermes, .agy][index % 4], output: "Latest reply from this pane.")
+            pane.terminalWindowName = "development"
+            pane.terminalWindowIndices = [0, 1, 2, 4, 7]
+            pane.terminalPaneIndex = index % 3
+            let first = index / 3 * 3
+            pane.terminalLayout = TerminalWindowLayout.parse("abcd,120x40,0,0{59x40,0,0,\(first),60x40,60,0[60x19,60,0,\(first + 1),60x20,60,20,\(first + 2)]}")
+            var record = AgentRecord(pane: pane, now: Date())
+            record.status = [.working, .waiting, .completed, .failed, .idle][index % 5]
+            return record
+        }
+        fixtureStore.records = Array(fixtures.prefix(7))
+        let strip = FloatingAgentsController(store: fixtureStore)
+        defer { strip.panel.orderOut(nil); strip.hidePreview() }
+        func settle() async throws {
+            strip.refresh()
+            try await Task.sleep(for: .milliseconds(200))
+            strip.panel.contentView?.layoutSubtreeIfNeeded()
+        }
+        try await settle()
+        let initialFrame = strip.panel.frame, initialIcons = strip.layout.frames
+        fixtureStore.records = Array(fixtures.prefix(10))
+        try await settle()
+        strip.saveSnapshot(to: snapshotDirectory.appendingPathComponent("floating-ten-agents.png"))
+        let moved = initialIcons.filter { strip.layout.frames[$0.key] != $0.value }
+        let clipped = strip.layout.frames.filter { !strip.layout.viewportFrame.insetBy(dx: -0.5, dy: -0.5).contains($0.value) }
+        guard strip.layout.frames.count == 10, strip.panel.frame.origin == initialFrame.origin,
+              strip.panel.frame.height == initialFrame.height,
+              moved.isEmpty, clipped.isEmpty else { throw DeckError.message("Growing 7 to 10: count=\(strip.layout.frames.count), before=\(initialFrame), after=\(strip.panel.frame), viewport=\(strip.layout.viewportFrame), moved=\(moved), clipped=\(clipped)") }
+        strip.showPreview(for: fixtures[0].id)
+        try await Task.sleep(for: .milliseconds(100))
+        strip.savePreviewImage(to: snapshotDirectory.appendingPathComponent("floating-tmux-preview.png"))
+        strip.hidePreview()
+        let card = NSHostingView(rootView: AgentCard(store: fixtureStore, record: fixtures[0], onOpen: {})
+            .foregroundStyle(DeckTheme.text).environment(\.colorScheme, .dark))
+        card.sizingOptions = []
+        card.appearance = NSAppearance(named: .darkAqua)
+        card.frame = NSRect(x: 0, y: 0, width: 520, height: 480)
+        card.layoutSubtreeIfNeeded()
+        guard let cardImage = card.bitmapImageRepForCachingDisplay(in: card.bounds) else { throw DeckError.message("Could not capture the tmux card thumbnail") }
+        card.cacheDisplay(in: card.bounds, to: cardImage)
+        try cardImage.representation(using: .png, properties: [:])?.write(to: snapshotDirectory.appendingPathComponent("tmux-card-thumbnail.png"))
+        let tenFrame = strip.panel.frame, tenIcons = strip.layout.frames
+        fixtureStore.records = fixtures.prefix(10).reversed().map { record in
+            var updated = record; updated.status = .working; updated.pane.output += "\nUpdated output"; return updated
+        }
+        try await settle()
+        guard strip.panel.frame == tenFrame, strip.layout.frames == tenIcons else { throw DeckError.message("Status or scan order moved the floating strip") }
+        fixtureStore.records.removeAll { $0.id == fixtures[0].id || $0.id == fixtures[5].id }
+        try await settle()
+        let frames = strip.layout.frames.values.sorted { $0.minX < $1.minX }
+        guard frames.count == 8, strip.panel.frame.origin == initialFrame.origin,
+              strip.panel.frame.width == FloatingMetrics.length(9),
+              frames.enumerated().allSatisfy({ abs($0.element.minX - (FloatingMetrics.padding + CGFloat($0.offset + 1) * (FloatingMetrics.cell + FloatingMetrics.spacing))) < 0.5 }) else { throw DeckError.message("Hidden or closed agents left blank floating slots") }
+        strip.saveSnapshot(to: snapshotDirectory.appendingPathComponent("floating-no-gaps.png"))
+        fixtureStore.records = fixtures
+        try await settle()
+        guard strip.layout.overflowing, strip.panel.frame.origin == initialFrame.origin else { throw DeckError.message("Overflow moved the panel or omitted the total-count indicator") }
+        func scrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+        }
+        guard let content = strip.panel.contentView, let scroll = scrollView(in: content), let document = scroll.documentView else { throw DeckError.message("Overflow scroll view missing") }
+        document.scroll(NSPoint(x: max(0, document.bounds.width - scroll.contentSize.width), y: 0))
+        try await Task.sleep(for: .milliseconds(200))
+        guard let last = strip.layout.frames[fixtures.last!.id], strip.layout.viewportFrame.insetBy(dx: -0.5, dy: -0.5).contains(last),
+              strip.agent(at: NSPoint(x: last.midX, y: strip.panel.frame.height - last.midY)) == fixtures.last!.id else { throw DeckError.message("Overflow agent cannot be reached or clicked") }
+    }
+
     func verifyBehavior(snapshot: URL) async throws -> [String: String] {
         guard let store, let id = store.live.sorted(by: { $0.id < $1.id }).first?.id else { throw DeckError.message("No agents to verify floating panel") }
         var terminalClicks = [String]()
@@ -338,6 +415,7 @@ final class FloatingAgentsController: NSObject {
               layout.frames.values.allSatisfy({ $0.minX >= 0 && $0.maxX <= panel.frame.width + 1 && $0.minY >= 0 && $0.maxY <= panel.frame.height + 1 }) else { throw DeckError.message("Floating panel clipped an agent icon: \(layout.frames.count)/\(store.live.count)") }
         guard layout.homeFrame.width == FloatingMetrics.cell, layout.homeFrame.minX == FloatingMetrics.padding,
               layout.frames.values.allSatisfy({ $0.minX > layout.homeFrame.maxX }) else { throw DeckError.message("Home icon is missing from the left side: home=\(layout.homeFrame), agents=\(Array(layout.frames.values))") }
+        try await verifyCompactStrip(snapshotDirectory: snapshot.deletingLastPathComponent())
         saveSnapshot(to: snapshot)
         guard let iconFrame = layout.frames[id] else { throw DeckError.message("Missing floating icon bounds") }
         let iconPoint = NSPoint(x: iconFrame.midX, y: panel.frame.height - iconFrame.midY)
@@ -487,8 +565,9 @@ private final class FloatingHostingView<Content: View>: NSHostingView<Content> {
 }
 
 private final class FloatingLayout: ObservableObject {
-    @Published var columns = 1
+    @Published var overflowing = false
     var homeFrame: CGRect = .zero
+    var viewportFrame: CGRect = .zero
     var frames: [String: CGRect] = [:]
 }
 private struct FloatingHomeFrame: PreferenceKey {
@@ -501,6 +580,13 @@ private struct FloatingHomeFrame: PreferenceKey {
 private struct FloatingIconFrames: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) { value.merge(nextValue()) { _, new in new } }
+}
+private struct FloatingViewportFrame: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if !next.isEmpty { value = next }
+    }
 }
 
 private struct FloatingAgentsView: View {
@@ -517,25 +603,26 @@ private struct FloatingAgentsView: View {
                     .frame(width: FloatingMetrics.cell, height: FloatingMetrics.cell).contentShape(Rectangle())
             }.buttonStyle(.plain).help("打开主界面").accessibilityLabel("打开 AgentDeck 主界面")
                 .background(GeometryReader { geometry in Color.clear.preference(key: FloatingHomeFrame.self, value: geometry.frame(in: .named("floating-panel"))) })
-            if !store.live.isEmpty {
-                ScrollView(.vertical) {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(FloatingMetrics.cell), spacing: FloatingMetrics.spacing), count: layout.columns), spacing: FloatingMetrics.spacing) {
-                        ForEach(store.live.sorted { $0.id < $1.id }) { record in
-                            Button { onOpen(record.id) } label: {
-                                AnimatedAgentIcon(kind: record.pane.kind, status: record.status, size: FloatingMetrics.icon).frame(width: FloatingMetrics.cell, height: FloatingMetrics.cell)
-                            }.buttonStyle(.plain)
-                                .contextMenu {
-                                    Button("查看详情") { store.openAgent(record.id) }
-                                }
-                                .background(GeometryReader { geometry in Color.clear.preference(key: FloatingIconFrames.self, value: [record.id: geometry.frame(in: .named("floating-panel"))]) })
-                                .accessibilityLabel("\(record.pane.title.isEmpty ? record.pane.project : record.pane.title)，\(record.pane.kind.title)，\(record.status.title)，\(record.pane.hermesSession == nil ? "定位终端" : "打开 Hermes")")
-                        }
-                    }
-                }.scrollIndicators(.hidden)
+            if !store.visible.isEmpty {
+                Group {
+                    if layout.overflowing {
+                        ScrollView(.horizontal) { icons }.scrollIndicators(.hidden)
+                    } else { icons.frame(maxWidth: .infinity, alignment: .leading) }
+                }
+                    .background(GeometryReader { geometry in Color.clear.preference(key: FloatingViewportFrame.self, value: geometry.frame(in: .named("floating-panel"))) })
+                if layout.overflowing {
+                    VStack(spacing: 1) {
+                        Image(systemName: "arrow.left.and.right").font(.system(size: 9))
+                        Text("\(store.visible.count)").font(.system(size: 10, weight: .medium).monospacedDigit())
+                    }.foregroundStyle(DeckTheme.muted).frame(width: FloatingMetrics.cell, height: FloatingMetrics.cell)
+                        .help("共 \(store.visible.count) 个 Agent，左右滚动查看")
+                        .accessibilityLabel("共 \(store.visible.count) 个 Agent，左右滚动查看")
+                }
             }
         }.padding(FloatingMetrics.padding).coordinateSpace(name: "floating-panel")
             .onPreferenceChange(FloatingIconFrames.self) { layout.frames = $0 }
             .onPreferenceChange(FloatingHomeFrame.self) { layout.homeFrame = $0 }
+            .onPreferenceChange(FloatingViewportFrame.self) { layout.viewportFrame = $0 }
             .background {
                 if reduceTransparency { DeckTheme.surface }
                 else { FloatingGlass().opacity(0.80) }
@@ -544,12 +631,25 @@ private struct FloatingAgentsView: View {
             .overlay(RoundedRectangle(cornerRadius: FloatingMetrics.cornerRadius).strokeBorder(Color.white.opacity(0.15), lineWidth: 1))
             .preferredColorScheme(.dark)
     }
+    private var icons: some View {
+        HStack(spacing: FloatingMetrics.spacing) {
+            ForEach(store.visible) { record in
+                Button { onOpen(record.id) } label: {
+                    AnimatedAgentIcon(kind: record.pane.kind, status: record.status, size: FloatingMetrics.icon)
+                        .frame(width: FloatingMetrics.cell, height: FloatingMetrics.cell)
+                }.buttonStyle(.plain)
+                    .contextMenu { Button("查看详情") { store.openAgent(record.id) } }
+                    .background(GeometryReader { geometry in Color.clear.preference(key: FloatingIconFrames.self, value: [record.id: geometry.frame(in: .named("floating-panel"))]) })
+                    .accessibilityLabel("\(record.pane.title.isEmpty ? record.pane.project : record.pane.title)，\(record.pane.kind.title)，\(record.status.title)，\(record.pane.hermesSession == nil ? "定位终端" : "打开 Hermes")")
+            }
+        }.fixedSize(horizontal: true, vertical: false)
+    }
 }
 
 private struct FloatingAgentPreview: View {
     let record: AgentRecord
     private var output: String {
-        let text = record.pane.previewOutput ?? TerminalTelemetry.preview(record.pane.output)
+        let text = record.pane.previewOutput ?? TerminalTelemetry.preview(record.pane.output, kind: record.pane.kind)
         return String(text.split(separator: "\n", omittingEmptySubsequences: false).suffix(8).joined(separator: "\n").suffix(1400))
     }
     var body: some View {
@@ -560,18 +660,26 @@ private struct FloatingAgentPreview: View {
                     .font(.system(size: 13, weight: .semibold)).lineLimit(2)
                 Spacer(minLength: 4)
                 Text(record.pane.kind.title).font(.system(size: 10)).foregroundStyle(DeckTheme.muted)
-            }
+            }.frame(height: 34, alignment: .topLeading)
             Label(record.pane.directory.isEmpty ? record.pane.location : (record.pane.directory as NSString).abbreviatingWithTildeInPath, systemImage: "folder")
                 .font(.system(size: 10, design: .monospaced)).foregroundStyle(DeckTheme.muted)
                 .lineLimit(2).truncationMode(.middle)
-            ScrollView(.vertical) {
-                Text(output.isEmpty ? "暂无输出" : output)
-                    .font(.system(size: 10, design: .monospaced)).lineSpacing(3)
-                    .foregroundStyle(DeckTheme.text.opacity(0.88))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(9)
-            }.scrollIndicators(.hidden).defaultScrollAnchor(.bottom)
-                .frame(height: 112).background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 7)).id(output)
+                .frame(height: 28, alignment: .topLeading)
+            if record.pane.hermesSession == nil {
+                TmuxLocationPreview(pane: record.pane)
+            }
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        MarkdownOutput(output: output.isEmpty ? "暂无输出" : output, fontSize: 10).equatable()
+                            .foregroundStyle(DeckTheme.text.opacity(0.88))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(9)
+                        Color.clear.frame(height: 1).id("latest-output")
+                    }
+                }.scrollIndicators(.hidden).defaultScrollAnchor(.bottom)
+                    .onChange(of: output) { _, _ in proxy.scrollTo("latest-output", anchor: .bottom) }
+            }.frame(height: 112).background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 7))
             HStack {
                 Text(record.status.title)
                 Spacer()

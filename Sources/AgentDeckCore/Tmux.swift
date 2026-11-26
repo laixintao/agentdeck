@@ -49,7 +49,7 @@ public struct Tmux: Sendable {
     public var executable: String
     public init(executable: String? = nil) { self.executable = executable ?? Command.find("tmux") ?? "/opt/homebrew/bin/tmux" }
     public static let separator = "\u{1f}"
-    public static let format = ["#{pid}", "#{session_name}", "#{window_index}", "#{pane_id}", "#{pane_pid}", "#{pane_current_command}", "#{pane_current_path}", "#{@agentdeck_title}", "#{@agentdeck_kind}", "#{pane_dead}", "#{pane_dead_status}", "#{pane_title}"].joined(separator: separator)
+    public static let format = ["#{pid}", "#{session_name}", "#{window_index}", "#{pane_id}", "#{pane_pid}", "#{pane_current_command}", "#{pane_current_path}", "#{@agentdeck_title}", "#{@agentdeck_kind}", "#{pane_dead}", "#{pane_dead_status}", "#{pane_title}", "#{window_name}", "#{window_layout}", "#{window_zoomed_flag}", "#{pane_index}"].joined(separator: separator)
 
     public static func canonicalSocket(_ path: String) -> String {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
@@ -97,19 +97,41 @@ public struct Tmux: Sendable {
         let socket = canonicalSocket(socket)
         guard let p = fields(line), let server = Int(p[0]), let pid = Int(p[4]) else { return nil }
         let key = "\(socket)|\(server)|\(p[3])|\(pid)"
-        let detected = AgentKind.detect(p[5]) ?? ProcessEntry.agent(root: pid, entries: processes)
+        let commandKind = AgentKind.detect(p[5])
+        // tmux exposes only the basename. For agy, inspect argv before deciding
+        // whether antigravity is a conversation or an ACP/admin/background command.
+        let detected = commandKind == .agy && processes.contains(where: { $0.pid == pid })
+            ? ProcessEntry.agent(root: pid, entries: processes)
+            : commandKind ?? ProcessEntry.agent(root: pid, entries: processes)
         let marked = AgentKind(rawValue: p[8])
         guard let kind = marked ?? detected ?? tracked[key] else { return nil }
         var pane = Pane(socket: socket, serverPID: server, session: p[1], window: p[2], paneID: p[3], pid: pid, command: p[5], directory: p[6], title: p[7], kind: kind, dead: p[9] == "1", exitCode: Int(p[10]))
-        pane.agentRunning = detected != nil || marked != nil
-        if p.count == 12 { pane.terminalTitle = p[11] }
+        pane.agentRunning = kind == .agy ? detected == .agy : detected != nil || marked != nil
+        if p.count >= 12 { pane.terminalTitle = p[11] }
+        if p.count == 16 {
+            pane.terminalWindowName = p[12]
+            pane.terminalPaneIndex = Int(p[15])
+            if let layout = TerminalWindowLayout.parse(p[13], zoomed: p[14] == "1"), layout.panes.contains(where: { $0.id == pane.paneID }) {
+                pane.terminalLayout = layout
+            }
+        }
         return pane
     }
     private static func fields(_ line: String) -> [String]? {
         let fields = line.components(separatedBy: separator)
-        guard [11, 12].contains(fields.count), Int(fields[0]) != nil, Int(fields[4]) != nil,
+        guard [11, 12, 16].contains(fields.count), Int(fields[0]) != nil, Int(fields[4]) != nil,
               fields[3].hasPrefix("%") else { return nil }
         return fields
+    }
+    static func windowsBySession(_ lines: [String]) -> [String: [Int]] {
+        var windows = [String: Set<Int>]()
+        // Use every row, including plain shell panes. A window with multiple
+        // panes contributes one dot; sparse tmux indexes must not invent windows.
+        for line in lines {
+            guard let values = fields(line), let index = Int(values[2]), index >= 0 else { continue }
+            windows[values[1], default: []].insert(index)
+        }
+        return windows.mapValues { $0.sorted() }
     }
     public func scan(extraSockets: [String] = [], tracked: [String: AgentKind] = [:], onlySockets: [String]? = nil, captureOutput: Bool = true) -> ScanResult {
         var result = ScanResult(panes: [], errors: [], successfulSockets: [], socketCount: 0)
@@ -130,6 +152,7 @@ public struct Tmux: Sendable {
             do {
                 let text = try call(["list-panes", "-a", "-F", Self.format], socket: socket)
                 let lines = text.components(separatedBy: "\n").filter { !$0.isEmpty }
+                let windows = Self.windowsBySession(lines)
                 if lines.isEmpty || lines.contains(where: { Self.fields($0) == nil }) {
                     result.errors.append("\(URL(fileURLWithPath: socket).lastPathComponent)：tmux 返回了无法解析的 pane 数据；保留上次状态。")
                 } else {
@@ -137,6 +160,7 @@ public struct Tmux: Sendable {
                 }
                 for line in lines {
                     guard var pane = Self.parse(line, socket: socket, processes: processes, tracked: tracked) else { continue }
+                    pane.terminalWindowIndices = windows[pane.session]
                     // ps and tmux are separate snapshots. Missing process information
                     // is not evidence that a known agent has returned to its shell.
                     if tracked[pane.id] != nil, !pane.dead,
@@ -151,7 +175,7 @@ public struct Tmux: Sendable {
                     if captureOutput {
                         do { pane.output = try call(["capture-pane", "-p", "-J", "-t", pane.paneID, "-S", "-120"], socket: socket) }
                         catch { pane.captureOK = false; result.errors.append("\(pane.location)：\(error.localizedDescription)") }
-                        pane.contextUsage = TerminalTelemetry.context(pane.output)
+                        pane.contextUsage = TerminalTelemetry.context(pane.output, kind: pane.kind)
                         pane.currentWork = TerminalTelemetry.work(pane.output, kind: pane.kind)
                         LocalSessionTelemetry.enrich(&pane, processes: processes)
                     }
@@ -175,9 +199,10 @@ public struct Tmux: Sendable {
         guard value.count == 4, value[0] == String(pane.serverPID), value[1] == String(pane.pid) else { throw DeckError.message("这个 pane 已被替换，请刷新后重试。") }
         if requireAgent {
             guard value[2] != "1", pane.agentRunning else { throw DeckError.message("Agent 已退出，未发送输入。") }
-            if pane.kind != .custom, AgentKind.detect(value[3]) == nil {
+            if pane.kind != .custom, pane.kind == .agy || AgentKind.detect(value[3]) == nil {
                 let ps = try Command.run("/bin/ps", ["-axo", "pid=,ppid=,command="])
-                guard ps.status == 0, ProcessEntry.agent(root: pane.pid, entries: ProcessEntry.parse(ps.stdout)) != nil else { throw DeckError.message("Agent 已退出或无法确认进程，未向 shell 发送输入。") }
+                let detected = ProcessEntry.agent(root: pane.pid, entries: ProcessEntry.parse(ps.stdout))
+                guard ps.status == 0, pane.kind == .agy ? detected == .agy : detected != nil else { throw DeckError.message("Agent 已退出或无法确认进程，未向 shell 发送输入。") }
             }
         }
     }
@@ -197,5 +222,8 @@ public struct Tmux: Sendable {
         try validate(pane, requireAgent: true)
         _ = try call(["send-keys", "-t", pane.paneID, "Enter"], socket: pane.socket)
     }
-    public func interrupt(_ pane: Pane) throws { try validate(pane, requireAgent: true); _ = try call(["send-keys", "-t", pane.paneID, "C-c"], socket: pane.socket) }
+    public func interrupt(_ pane: Pane) throws {
+        try validate(pane, requireAgent: true)
+        _ = try call(["send-keys", "-t", pane.paneID, pane.kind == .agy ? "Escape" : "C-c"], socket: pane.socket)
+    }
 }

@@ -1,4 +1,4 @@
-.PHONY: test build clean ci-package release release-validate release-verify release-publish
+.PHONY: test build run clean ci-package release release-validate release-verify release-publish
 
 test:
 	./scripts/test.sh
@@ -6,6 +6,10 @@ test:
 
 build:
 	./scripts/build-app.sh release
+
+run:
+	./scripts/build-app.sh debug
+	open -n "$(CURDIR)/dist/AgentDeck.app"
 
 clean:
 	rm -rf artifacts dist

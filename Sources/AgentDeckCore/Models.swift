@@ -1,8 +1,8 @@
 import Foundation
 
 public enum AgentKind: String, Codable, CaseIterable, Sendable {
-    case codex, claude, hermes, custom
-    public var title: String { switch self { case .codex: "Codex"; case .claude: "Claude Code"; case .hermes: "Hermes"; case .custom: "自定义 Agent" } }
+    case codex, claude, hermes, agy, custom
+    public var title: String { switch self { case .codex: "Codex"; case .claude: "Claude Code"; case .hermes: "Hermes"; case .agy: "Antigravity"; case .custom: "自定义 Agent" } }
     public var executable: String { self == .custom ? "" : rawValue }
     public static func detect(_ command: String) -> Self? {
         // Inspect the executable, or an interpreter's script argument. Do not treat
@@ -11,6 +11,8 @@ public enum AgentKind: String, Codable, CaseIterable, Sendable {
         guard let first = tokens.first else { return nil }
         let executable = URL(fileURLWithPath: String(first)).lastPathComponent.lowercased()
         if first.contains("/Hermes.app/Contents/") { return nil }
+        if Hermes.isTerminalCommand(command) { return .hermes }
+        if AgyTerminal.isInteractiveCommand(command) { return .agy }
         var candidates = [first]
         if ["node", "bun", "deno"].contains(executable) || executable.hasPrefix("python") {
             if let script = tokens.dropFirst().first(where: { !$0.hasPrefix("-") }) { candidates.append(script) }
@@ -19,7 +21,6 @@ public enum AgentKind: String, Codable, CaseIterable, Sendable {
             let name = URL(fileURLWithPath: String(token)).lastPathComponent.lowercased()
             if name == "codex" || name == "codex.js" { return .codex }
             if name == "claude" || name == "claude.js" { return .claude }
-            if name == "hermes" || name == "hermes-agent" || name == "hermes-tui" || (name == "cli.py" && command.contains("hermes-agent/")) || token.contains("/hermes-agent/ui-tui/") { return .hermes }
         }
         return nil
     }
@@ -62,6 +63,10 @@ public struct Pane: Codable, Identifiable, Equatable, Sendable {
     public var sessionEvent: AgentEvent? = nil
     public var sessionID: String? = nil
     public var terminalTitle: String? = nil
+    public var terminalWindowName: String? = nil
+    public var terminalWindowIndices: [Int]? = nil
+    public var terminalPaneIndex: Int? = nil
+    public var terminalLayout: TerminalWindowLayout? = nil
     public var agentPID: Int? = nil
     public var agentStartedAt: String? = nil
     public var lastInteractionAt: Date? = nil
@@ -131,13 +136,14 @@ public struct AgentRecord: Identifiable, Sendable {
     public var lastEventID: String?
     public var inputSentAt: Date?
     var lastSessionID: String?
+    var idleObservedAt: Date?
     public var hasWorked = false
     public var isPresent = true
     public var id: String { pane.id }
     public init(pane: Pane, now: Date) { self.pane = pane; lastSessionID = pane.sessionID; lastChanged = now; lastSeen = now; statusSince = now }
     public func isVisible(at now: Date) -> Bool {
         guard isPresent, status != .offline else { return false }
-        guard pane.kind == .hermes else { return true }
+        guard pane.hermesSession != nil else { return true }
         let interaction = max(pane.lastInteractionAt ?? lastChanged, inputSentAt ?? .distantPast)
         return now.timeIntervalSince(interaction) < HermesActivity.visibilityInterval
     }

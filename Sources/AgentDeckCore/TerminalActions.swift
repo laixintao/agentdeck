@@ -123,7 +123,7 @@ extension Tmux {
         try validate(pane, requireAgent: true)
         // Ask the TUI to cancel its current turn before exiting its own process.
         // Never signal a process group: Codex can share its daemon across panes.
-        _ = try call(["send-keys", "-t", pane.paneID, "C-c"], socket: pane.socket)
+        try interrupt(pane)
         Thread.sleep(forTimeInterval: 0.3)
         if Self.processStart(pid) == started {
             try validate(pane, requireAgent: true)

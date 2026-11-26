@@ -81,6 +81,101 @@ final class TerminalActionsTests: XCTestCase {
         let ambiguous = entries + ProcessEntry.parse("6 1 codex")
         XCTAssertNil(ProcessEntry.interactiveAgent(root: 1, kind: .codex, entries: ambiguous))
     }
+    func testManagedHermesTerminalDiscoveryInputInterruptAndExit() throws {
+        guard let python = Command.find("python3") else { throw XCTSkip("Requires Python") }
+        let script = root.appendingPathComponent("hermes")
+        try """
+        import signal
+        signal.signal(signal.SIGINT, lambda *_: print('fixture-cancelled', flush=True))
+        print('fixture-ready', flush=True)
+        print('☤ model · ~27.6K/272K · [█░░░░░░░░░] ~10%', flush=True)
+        while True:
+            message = input()
+            print('Received: ' + message, flush=True)
+        """.write(to: script, atomically: true, encoding: .utf8)
+        func literal(_ value: String) throws -> String {
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.withoutEscapingSlashes]
+            return String(decoding: try encoder.encode(value), as: UTF8.self)
+        }
+        let code = "import sys, runpy; sys.path.insert(0, \(try literal(root.path))); sys.argv = [\(try literal(script.path))]; runpy.run_path(\(try literal(script.path)), run_name='__main__')"
+        let command = [python, "-E", "-I", "-c", code].map(Command.quote).joined(separator: " ")
+        _ = try client.call(["send-keys", "-t", "%0", "-l", command], socket: socket)
+        _ = try client.call(["send-keys", "-t", "%0", "Enter"], socket: socket)
+        let pane = try waitForAgent("%0")
+        XCTAssertEqual(pane.kind, .hermes)
+        XCTAssertNil(pane.hermesSession)
+        XCTAssertEqual(pane.contextUsage?.used, 27600)
+        let message = "literal Hermes 'input' $(not-a-command)"
+        try client.send(message, to: pane)
+        var output = ""
+        for _ in 0..<40 {
+            output = try client.call(["capture-pane", "-p", "-t", "%0"], socket: socket)
+            if output.contains("Received: " + message) { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertTrue(output.contains("Received: " + message))
+        try client.interrupt(pane)
+        for _ in 0..<40 {
+            output = try client.call(["capture-pane", "-p", "-t", "%0"], socket: socket)
+            if output.contains("fixture-cancelled") { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertTrue(output.contains("fixture-cancelled"))
+        try client.exitAgent(pane)
+        XCTAssertFalse(client.scan(onlySockets: [socket]).panes.contains { $0.paneID == pane.paneID })
+        XCTAssertThrowsError(try client.send("must not reach the shell", to: pane))
+    }
+
+    func testAgyNativeDiscoveryInputEscapeAndExit() throws {
+        let source = root.appendingPathComponent("fixture.c")
+        let binary = root.appendingPathComponent("antigravity")
+        try #"""
+        #include <stdio.h>
+        #include <termios.h>
+        #include <unistd.h>
+        int main(void) {
+            struct termios terminal;
+            if (tcgetattr(STDIN_FILENO, &terminal)) return 1;
+            cfmakeraw(&terminal);
+            if (tcsetattr(STDIN_FILENO, TCSANOW, &terminal)) return 2;
+            setbuf(stdout, NULL);
+            printf("fixture-ready\r\n");
+            char line[1024]; int length = 0, ch;
+            while ((ch = getchar()) != EOF) {
+                if (ch == 27) { printf("fixture-cancelled\r\n"); length = 0; }
+                else if (ch == '\r' || ch == '\n') {
+                    line[length] = 0;
+                    printf("Received: %s\r\n", line); length = 0;
+                } else if (length < sizeof(line) - 1) { line[length++] = ch; }
+            }
+        }
+        """#.write(to: source, atomically: true, encoding: .utf8)
+        let compile = try Command.run("/usr/bin/xcrun", ["clang", source.path, "-o", binary.path], timeout: 30)
+        XCTAssertEqual(compile.status, 0, compile.stderr)
+        _ = try client.call(["send-keys", "-t", "%0", "-l", Command.quote(binary.path)], socket: socket)
+        _ = try client.call(["send-keys", "-t", "%0", "Enter"], socket: socket)
+        let pane = try waitForAgent("%0")
+        XCTAssertEqual(pane.kind, .agy)
+        let message = "literal agy 'input' $(not-a-command)"
+        try client.send(message, to: pane)
+        func waitForOutput(_ text: String) throws {
+            for _ in 0..<40 {
+                let output = try client.call(["capture-pane", "-p", "-t", "%0"], socket: socket)
+                if output.contains(text) { return }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            XCTFail("Missing fixture output: \(text)")
+        }
+        try waitForOutput("Received: " + message)
+        try client.interrupt(pane)
+        try waitForOutput("fixture-cancelled")
+        XCTAssertEqual(Darwin.kill(pid_t(try XCTUnwrap(pane.agentPID)), 0), 0)
+        try client.exitAgent(pane)
+        XCTAssertEqual(try display("%0", "#{pane_dead}"), "0")
+        XCTAssertFalse(client.scan(onlySockets: [socket]).panes.contains { $0.paneID == pane.paneID })
+        XCTAssertThrowsError(try client.send("must not reach the shell", to: pane))
+    }
+
     func testExistingClientReusesConnectionAndSelectsExactPaneWithoutMovingOtherClient() throws {
         guard let python = Command.find("python3") else { throw XCTSkip("Requires Python") }
         _ = try client.call(["new-session", "-d", "-s", "other", "/bin/sh"], socket: socket)

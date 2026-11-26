@@ -5,10 +5,11 @@ import SQLite3
 final class HermesActivityTests: XCTestCase {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    func testVisibilityExpiresWithoutChangingStateAndOnlyForHermes() {
+    func testVisibilityExpiresWithoutChangingStateAndOnlyForHermesGUI() {
         for kind in AgentKind.allCases {
             var pane = Pane(socket: "fixture", serverPID: 1, session: "s", window: "0", paneID: "%0", pid: 2, command: kind.rawValue, directory: "/fixture", kind: kind)
             pane.lastInteractionAt = now
+            if kind == .hermes { pane.hermesSession = HermesSessionReference(controlHome: "/profile", profileID: "/profile", sessionID: "s") }
             var record = AgentRecord(pane: pane, now: now)
             for state in [AgentStatus.working, .waiting, .idle, .completed, .failed] {
                 record.status = state
@@ -22,6 +23,17 @@ final class HermesActivityTests: XCTestCase {
             record.isPresent = false
             XCTAssertFalse(record.isVisible(at: now))
         }
+    }
+
+    func testLivingHermesTerminalStaysVisibleWhenQuiet() {
+        let pane = Pane(socket: "/tmp/tmux", serverPID: 1, session: "s", window: "0", paneID: "%0", pid: 2, command: "hermes", directory: "/project", kind: .hermes)
+        var record = AgentRecord(pane: pane, now: now)
+        for status in [AgentStatus.working, .waiting, .idle, .completed] {
+            record.status = status
+            XCTAssertTrue(record.isVisible(at: now.addingTimeInterval(3600)))
+        }
+        record.isPresent = false
+        XCTAssertFalse(record.isVisible(at: now))
     }
 
     func testUnknownActivityGetsOneGracePeriodAndOnlyInteractionsExtendIt() {

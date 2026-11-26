@@ -32,7 +32,7 @@ public enum Launch {
             ]]
             let json = String(decoding: try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys]), as: UTF8.self)
             return ["--settings", json] + original
-        case .hermes, .custom: return original
+        case .hermes, .agy, .custom: return original
         }
     }
 

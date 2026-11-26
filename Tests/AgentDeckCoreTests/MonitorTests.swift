@@ -60,7 +60,8 @@ final class MonitorTests: XCTestCase {
         p.output = "Finished all tests.\n› prompt"
         XCTAssertTrue(monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(2)).isEmpty)
         XCTAssertEqual(monitor.records[p.id]?.status, .working)
-        XCTAssertTrue(monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(4)).isEmpty)
+        XCTAssertEqual(monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(4)).map(\.status), [.idle])
+        XCTAssertEqual(monitor.records[p.id]?.status, .idle, "Ready is idle, not a successful completion")
         let done = AgentEvent(paneKey: p.id, date: start.addingTimeInterval(5), status: .completed, summary: "Done")
         _ = monitor.ingest(scan([p]), events: [done], now: start.addingTimeInterval(5))
         XCTAssertEqual(monitor.records[p.id]?.status, .completed)
@@ -148,6 +149,26 @@ final class MonitorTests: XCTestCase {
         p.sessionEvent = AgentEvent(id: "delayed", paneKey: p.id, date: start.addingTimeInterval(5), status: .completed, summary: "Delayed old completion", source: "session")
         _ = monitor.ingest(scan([p]), events: [], now: start.addingTimeInterval(12))
         XCTAssertEqual(monitor.records[p.id]?.status, .working)
+    }
+    func testFastCompletionIsAcceptedUsingTheSendStartTime() {
+        var monitor = Monitor(); let p = pane("› prompt")
+        _ = monitor.ingest(scan([p]), events: [], now: start)
+        let sentAt = start.addingTimeInterval(1)
+        let done = AgentEvent(paneKey: p.id, date: start.addingTimeInterval(1.1), status: .completed, summary: "Fast response")
+        monitor.sentInput(p.id, now: sentAt)
+        _ = monitor.ingest(scan([p]), events: [done], now: start.addingTimeInterval(2))
+        XCTAssertEqual(monitor.records[p.id]?.status, .completed)
+        XCTAssertNil(monitor.records[p.id]?.inputSentAt)
+    }
+    func testSendAcknowledgementPreservesAnAlreadyObservedResponse() {
+        for status in [AgentStatus.completed, .waiting, .failed] {
+            var monitor = Monitor(); let p = pane("› prompt")
+            let response = AgentEvent(paneKey: p.id, date: start.addingTimeInterval(1.1), status: status, summary: "Fast response")
+            _ = monitor.ingest(scan([p]), events: [response], now: start.addingTimeInterval(1.2))
+            monitor.sentInput(p.id, now: start.addingTimeInterval(1))
+            XCTAssertEqual(monitor.records[p.id]?.status, status)
+            XCTAssertNil(monitor.records[p.id]?.inputSentAt)
+        }
     }
     func testSwitchingThreadsInTheSameTerminalAcceptsTheSelectedThreadsOlderEvent() {
         var monitor = Monitor(); var p = pane("Working (esc to interrupt)")

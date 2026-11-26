@@ -1,8 +1,10 @@
 # AgentDeck
 
-原生 macOS Agent 看板。自动发现本机 tmux 中的 Codex、Claude Code、自定义 Agent，以及 Hermes GUI 会话。
+原生 macOS Agent 看板。自动发现本机 tmux 中的 Codex、Claude Code、Hermes CLI、Antigravity CLI（`agy`）、自定义 Agent，以及 Hermes GUI 会话。
 
-主界面只保留 Agent 卡片和设置。卡片展示小字号实时输出、Context 用量；状态由图标动画、颜色和完成 / 异常徽标表示。没有通知、收件箱、菜单栏常驻项、搜索、新建、筛选和手动刷新入口。
+主界面展示 Agent 卡片和设置。宽窗口每行 4 张卡片，窄窗口自动调整为 2–3 列；每张卡片高 480 点，展示实时输出、Context 用量和常驻输入框。运行状态由卡片边框走马灯表示，完成 / 异常显示对应徽标。没有通知、收件箱、菜单栏常驻项、搜索、新建、筛选和手动刷新入口。
+
+卡片使用固定槽位，不随状态、输出或扫描顺序重新排序。会话关闭后保留空位，新会话优先使用空位；暂时隐藏的 Hermes 会话保留原槽位，恢复时回到原处。悬浮条与主界面显示同一批 Agent，使用单行紧凑排列，不保留空白槽位；仅在数量变化时调整宽度，左侧位置固定，状态刷新不重排。超过屏幕剩余宽度时显示总数和左右滚动提示。悬浮预览更新内容时保留视图和窗口位置。
 
 主窗口不在前台时，主屏幕左下角显示半透明置顶悬浮条，每个 Agent 一个图标。拖动图标或空白处可移动整个悬浮条，位置会保留到下次启动，刷新不会复位；显示器断开时会移回可见区域。点击图标返回对应会话详情。悬浮条不会获取键盘焦点，支持多个 Space；主窗口回到前台后自动收起。关闭主窗口继续监控，`⌘Q` 完全退出 AgentDeck；退出 AgentDeck 不会停止 Agent。
 
@@ -23,15 +25,18 @@ brew install --cask laixintao/tap/agentdeck
 要求 macOS 14+、Swift 6 / Xcode。终端 Agent 需要 tmux（`brew install tmux`）；Hermes GUI 使用本地 Gateway。
 
 ```bash
-./scripts/build-app.sh
-open dist/AgentDeck.app
+make run
 ```
+
+`make run` 编译当前源码的 debug 版本，并直接启动项目内的 `dist/AgentDeck.app`。`make build` 构建 release 版本。
 
 可把 `dist/AgentDeck.app` 拖到「应用程序」。本地构建采用 ad-hoc 签名，没有 Developer ID 公证，二进制按当前 Mac 架构构建，无第三方 Swift 依赖。
 
-`⌘,` 打开设置。点击卡片标题查看完整输出、发送消息、中断任务或打开原应用。主界面预览和详情支持文本选择；详情可以暂停跟随输出。
+`⌘,` 打开设置。直接在卡片底部输入消息，按 Return 或点击箭头发送；旁边的停止按钮可中断任务。各 Agent 的草稿独立保留，与详情页共用，发送成功后才清空。点击名称旁的跳转按钮，直接定位对应 tmux pane（Hermes 会话打开 Hermes）。等待权限确认时，也可从输入框旁打开原应用处理。点击卡片标题查看完整输出或退出 Agent。主界面预览和详情支持文本选择；详情可以暂停跟随输出。
 
-左下角悬浮条：最左侧的小房子打开主界面。Agent 图标悬停查看名字、工作目录、最新输出、状态和 Context；单击直接定位原终端的 tmux pane（Hermes GUI 打开 Hermes），右键可查看详情。预览随输出更新，拖动图标仍只移动悬浮条。
+卡片标题的跳转按钮旁显示 tmux 分屏缩略图，高亮当前 pane，图下的 window 圆点与悬停预览保持一致。左下角悬浮条保留原来的 Agent 图标及状态徽标，悬停后展示 tmux 位置和分屏图。
+
+左下角悬浮条：最左侧的小房子打开主界面。悬停查看名字、工作目录、最新输出、状态和 Context；终端会话额外显示 session 名称、window 编号与名称、pane 编号与 ID，并通过真实分屏示意图高亮目标 pane。图下每个圆点代表该 session 的一个 window，亮点表示 Agent 所在窗口；包括没有 Agent 的窗口，按真实编号排序。窗口放大时仍显示完整分屏布局。单击直接定位原终端的 tmux pane（Hermes GUI 打开 Hermes），右键可查看详情。预览随输出更新，拖动图标仍只移动悬浮条。
 
 - **打开 tmux**：优先复用同一 socket 已连接的本地终端 client，切到准确的 session、window 和 pane，并聚焦原来的终端。Ghostty、Terminal 和 iTerm2 按 TTY 定位标签页；多个 client 时优先选已显示目标 pane / session 的，再按最近使用时间选择。没有可复用的本地 client 时才新开 Terminal。卡片的右键菜单也有这个入口；复制连接命令仍可另开 client。
 - **退出 Agent**：点击详情中的电源按钮，确认后先中断任务，再退出该 Agent 的进程，保留 tmux pane 并回到 shell。直接占用 pane 根进程的 Agent 退出后会在原 pane 恢复默认 shell。不结束 tmux server、共享 Codex daemon 或其他 Agent；进程身份已变化时拒绝退出。Hermes GUI 使用会话关闭接口，保留聊天记录。
@@ -41,10 +46,11 @@ open dist/AgentDeck.app
 - Codex：command 图标与旋转轨迹。
 - Claude：旋转、呼吸的星芒。
 - Hermes：使用 Hermes Desktop 官方图标原文件，运行时轻微摆动。
+- Antigravity：青绿色 A 图标，运行时轻微浮动。
 - 等待回答 / 确认：琥珀色脉冲与暂停徽标。
 - 完成：绿色对勾；异常：红色感叹号。空闲、完成状态不持续动画。
 
-遵循 macOS「减少动态效果」及「减少透明度」。约每 2 秒读取一次状态。输出暂停、回到输入提示符或界面重绘不会标记完成，也不会让工作状态因静默变为空闲。连接暂时失败保留上次状态，错误在设置中展示。
+遵循 macOS「减少动态效果」及「减少透明度」。约每 2 秒读取一次状态。持续观察到明确的就绪输入框后，工作 / 等待状态恢复为空闲；新发送的输入有 5 秒保护期。单纯没有输出不会推断空闲，回到提示符也不等于任务成功完成。Hermes 的空闲计时页脚刷新不会被当作工作。连接暂时失败保留上次状态，错误在设置中展示。
 
 完成只依据明确事件：Codex `task_complete`、Claude `turn_duration`、完成 hook、Hermes Gateway 完成事件，或 Agent 正常退出。单个工具完成、Claude 的一条 `end_turn` 回复都不等于整个任务结束。无法精确关联会话日志时保留运行 / 未知状态，不猜测完成；已经完成后，普通输出变化不会重新触发运行状态。Codex 已关联的当前会话事件优先于 pane 级 hook（未关联时回退到 hook），避免旧会话的延迟 hook 覆盖新任务。
 
@@ -61,13 +67,15 @@ Codex 的 `Queued follow-up inputs` 中有待回答 question 时，即使同时�
 - **Hermes GUI**：使用 `session.stats` 的 `context_tokens / context_length`，可回退到输出事件中的 `context_used / context_max`。
 - 终端还支持显式状态栏：`81% context left`、`Context: 42% used`、`Context: 32k / 128k`。完全缺少数据时显示 `—`，悬浮提示说明来源。
 
-卡片直接滚动显示最新输出，过滤输入框装饰、快捷键及运行页脚。点击标题展开详情。数据来源和原始 token 数可通过 Context 悬浮提示查看。
+卡片直接滚动显示最新输出。总览、悬浮预览和详情的渲染输出均过滤输入提示及占位文字、带会话标题的分隔线、快捷键和耗时 / 工具统计页脚；保留实际回复、执行输出和代码块中的原文。点击标题展开详情。数据来源和原始 token 数可通过 Context 悬浮提示查看。
+
+总览、详情和悬浮预览支持 Markdown：标题、加粗 / 斜体、删除线、链接、嵌套列表、引用、代码块和表格。保留终端换行；代码块和宽表格可横向滚动。详情的 `{}` 按钮可切换原始输出，「复制输出」始终复制原文。
 
 ## Hermes GUI
 
 默认读取 `~/.hermes/gateway.sock` 或其私有路径指针，校验权限和同用户 socket 对端，通过短期 ticket 连接 Gateway 的 loopback WebSocket。
 
-兼容 Gateway 将桌面会话的来源从 `gui` / `desktop` 归一化为 `local` 的行为；任务开始后仍持续跟踪同一个会话。
+兼容 Gateway 将桌面和终端会话的来源归一化为 `local` 的行为；只读查询本地会话的创建来源（policy source / created_source），区分 GUI 与 CLI / TUI，避免终端会话重复显示成 GUI 卡片。旧版缺少来源信息时仍保留 `local` 会话。
 
 - `session.active_list` 发现活跃会话与工作 / 等待状态。
 - 不展示接口明确报告「没有消息且空闲」的 GUI 空会话；刚开始工作或等待回答的会话即使消息数为零也保留。只过滤显示，不关闭或删除 Hermes 会话。
@@ -75,7 +83,7 @@ Codex 的 `Queued follow-up inputs` 中有待回答 question 时，即使同时�
 - `session.stats`、`session.events.since` 获取 Context、工具调用、输出及完成事件。
 - 被动扫描不 attach、不刷新策略，也不启动或重启 Hermes。
 - 用户发送 / 中断时才调用 `session.resume`，再调用 `prompt.submit` 或带当前 execution generation 的 `session.interrupt`。
-- 「打开 Hermes」激活桌面应用；尚未确认可用的会话 deep link，详情菜单可复制 session ID。
+- 「打开 Hermes」先按 profile 和 session ID 匹配终端 breadcrumb；若会话仍在 tmux 中，直接定位对应 pane，否则激活 Hermes 桌面应用。桌面版尚未确认可用的会话 deep link，详情菜单可复制 session ID。
 - 已验证本机安装版本的 `session-authority-v1` 协议。旧版及远程 Gateway 暂不支持。
 
 ```bash
@@ -85,6 +93,10 @@ Codex 的 `Queued follow-up inputs` 中有待回答 question 时，即使同时�
 Hermes 官方图标复制自安装源码的 `apps/desktop/assets/icon.png`，未经修改；许可见 `Resources/Hermes-LICENSE`。
 
 ## 终端精确状态
+
+Hermes CLI 在 tmux 中可自动发现，兼容直接启动、`python -m hermes_cli.main`、Python 管理环境的 `runpy` 重启包装器和 Node TUI。卡片可直接发送消息、中断、退出及跳转到对应 pane；读取 `☤` 状态栏中的 Context 用量，估算值会在提示中标明。存活的终端会话不会套用 GUI 的 10 分钟无活动隐藏规则。后台 `gateway run`、更新及安装命令不作为终端 Agent 显示。
+
+Antigravity CLI 支持 `agy` 包装器和原生 `antigravity` 进程，在 tmux 中自动发现，支持输入、中断、退出和跳转。根据当前输入框、执行提示及确认弹窗区分空闲、工作与等待；不安装全局 hooks，也不把回到输入框推断为成功完成。过滤输入框占位文字和快捷键页脚，保留回复中的 Markdown 引用。ACP、远程后台服务、更新等管理命令及 print 模式不作为交互会话显示。Context 仅使用明确显示的终端用量，没有数据时显示 `—`。
 
 现有终端会话可以直接观察；通过 helper 启动后还能接收精确 hook 状态：
 

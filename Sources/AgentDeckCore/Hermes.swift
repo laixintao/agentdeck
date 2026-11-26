@@ -15,6 +15,9 @@ public enum Hermes {
         return "tty-" + String(String.UnicodeScalarView(stripped.unicodeScalars.map { allowed.contains($0) ? $0 : UnicodeScalar(45)! }).prefix(120))
     }
     public static func paneKey(sessionID: String, home: URL, tmux: Tmux = Tmux(), sockets: [String]? = nil) -> String? {
+        terminalPane(sessionID: sessionID, home: home, tmux: tmux, sockets: sockets)?.id
+    }
+    public static func terminalPane(sessionID: String, home: URL, tmux: Tmux = Tmux(), sockets: [String]? = nil) -> Pane? {
         // Hermes' gateway may execute hooks outside the client process. Its per-TTY
         // breadcrumb binds a session ID to the actual terminal, never just the cwd.
         let scan = tmux.scan(onlySockets: sockets, captureOutput: false)
@@ -24,7 +27,7 @@ public enum Hermes {
             guard let data = try? Data(contentsOf: file), let crumb = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   crumb["session_id"] as? String == sessionID,
                   let ts = crumb["ts"] as? Double, Date().timeIntervalSince1970 - ts < 30 * 86400 else { continue }
-            return pane.id
+            return pane
         }
         return nil
     }

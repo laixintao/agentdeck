@@ -42,45 +42,64 @@ struct ContentView: View {
                     Text("暂无 Agent").font(.system(size: 17, weight: .medium))
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 214, maximum: 310), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
-                        ForEach(store.visible) { record in
-                            AgentCard(record: record) { store.selection = record.id; store.showDetail = true }
-                                .contextMenu {
-                                    Button(record.pane.hermesSession == nil ? "打开 tmux" : "打开 Hermes") { store.terminal(record) }
-                                        .disabled(store.demo || store.actionBusy)
-                                }
-                        }
-                    }.padding(2).padding(.bottom, 28)
-                }.scrollIndicators(.hidden)
+                GeometryReader { geometry in
+                    let columnCount = min(4, max(2, Int((geometry.size.width - 4 + 16) / (280 + 16))))
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columnCount), alignment: .leading, spacing: 16) {
+                            ForEach(store.slots) { slot in
+                              if let record = slot.record {
+                                AgentCard(store: store, record: record) { store.selection = record.id; store.showDetail = true }.id(record.id)
+                                    .contextMenu {
+                                        Button(record.pane.hermesSession == nil ? "打开 tmux" : "打开 Hermes") { store.terminal(record) }
+                                            .disabled(store.demo || store.actionBusy)
+                                    }
+                              } else {
+                                Color.clear.frame(height: 480).accessibilityHidden(true)
+                              }
+                            }
+                        }.padding(2).padding(.bottom, 28)
+                    }.scrollIndicators(.hidden)
+                }
             }
         }.padding(.horizontal, 26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
 struct AgentCard: View {
+    @ObservedObject var store: DeckStore
     let record: AgentRecord
     var onOpen: () -> Void
     @State private var hovered = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Button(action: onOpen) {
-                HStack(spacing: 12) {
-                    AnimatedAgentIcon(kind: record.pane.kind, status: record.status, size: 44)
-                    VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 10) {
+                Button(action: onOpen) {
+                    HStack(spacing: 12) {
+                        AnimatedAgentIcon(kind: record.pane.kind, status: record.status == .working ? .idle : record.status, size: 44)
                         Text(record.pane.title.isEmpty ? record.pane.project : record.pane.title)
-                            .font(.system(size: 14, weight: .semibold)).lineLimit(2)
-                    }
-                    Spacer(minLength: 0)
-                }.frame(maxWidth: .infinity, alignment: .leading).frame(height: 48)
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain).help(record.status.title + " · 查看详情")
-                .accessibilityLabel("\(record.pane.kind.title)，\(record.status.title)，查看详情")
-            LiveOutputPreview(output: record.pane.previewOutput ?? TerminalTelemetry.preview(record.pane.output))
+                            .font(.system(size: 15, weight: .semibold)).lineLimit(2)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).help(record.status.title + " · 查看详情")
+                    .accessibilityLabel("\(record.pane.kind.title)，\(record.status.title)，查看详情")
+                Button { store.terminal(record) } label: {
+                    Image(systemName: "arrow.up.forward.app").font(.system(size: 14))
+                        .frame(width: 30, height: 30)
+                        .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+                }.buttonStyle(.plain).foregroundStyle(DeckTheme.muted)
+                    .help(record.pane.hermesSession == nil ? "跳转到对应 tmux pane" : "打开 Hermes")
+                    .accessibilityLabel(record.pane.hermesSession == nil ? "打开 tmux" : "打开 Hermes")
+                    .disabled(!record.isPresent || store.demo || store.actionBusy)
+                if record.pane.hermesSession == nil {
+                    TmuxPaneThumbnail(pane: record.pane).layoutPriority(1)
+                }
+                Spacer(minLength: 0)
+            }.frame(height: 48)
+            LiveOutputPreview(output: record.pane.previewOutput ?? TerminalTelemetry.preview(record.pane.output, kind: record.pane.kind))
             ContextMeter(usage: record.pane.contextUsage)
-        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).frame(height: 296)
+            AgentComposer(store: store, record: record)
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).frame(height: 480)
             .background(hovered ? DeckTheme.panel : DeckTheme.surface, in: RoundedRectangle(cornerRadius: 15))
-            .overlay(RoundedRectangle(cornerRadius: 15).stroke(record.status == .waiting || record.status == .failed ? record.status.color.opacity(0.4) : DeckTheme.line, lineWidth: 1))
+            .overlay(AgentCardBorder(status: record.status))
             .onHover { hovered = $0 }
     }
 }
@@ -92,11 +111,8 @@ struct LiveOutputPreview: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 0) {
-                      Text(output.isEmpty ? "—" : output)
-                        .font(.system(size: 10, design: .monospaced)).lineSpacing(3)
-                        .foregroundStyle(DeckTheme.text.opacity(0.74)).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                      MarkdownOutput(output: output.isEmpty ? "—" : output).equatable()
+                        .foregroundStyle(DeckTheme.text.opacity(0.84))
                         .frame(minHeight: max(0, geometry.size.height - 20), alignment: .topLeading)
                         .padding(10)
                       Color.clear.frame(height: 1).id("latest-output")
@@ -105,7 +121,7 @@ struct LiveOutputPreview: View {
                     .onAppear { proxy.scrollTo("latest-output", anchor: .bottom) }
                     .onChange(of: output) { _, _ in proxy.scrollTo("latest-output", anchor: .bottom) }
             }
-        }.frame(height: 150).background(Color.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+        }.frame(maxHeight: .infinity).background(Color.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

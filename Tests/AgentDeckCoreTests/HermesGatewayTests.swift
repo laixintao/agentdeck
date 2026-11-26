@@ -1,4 +1,5 @@
 import XCTest
+import SQLite3
 @testable import AgentDeckCore
 
 final class HermesGatewayTests: XCTestCase {
@@ -85,11 +86,27 @@ final class HermesGatewayTests: XCTestCase {
         try setState("idle", messageCount: 0, source: "local")
         let emptyLocal = await gateway.scan(home: home.path)
         XCTAssertTrue(emptyLocal.panes.isEmpty, "Empty normalized tabs stay hidden")
-        for source in ["cli", "cron", "tool", "oneshot"] {
+        for source in ["cli", "tui", "cron", "tool", "oneshot"] {
             try setState("working", messageCount: 2, source: source)
             let excluded = await gateway.scan(home: home.path)
             XCTAssertTrue(excluded.panes.isEmpty, "Do not add unrelated \(source) sessions")
         }
+        // Current Hermes rewrites CLI as well as GUI sources to "local".
+        // The frozen local policy must prevent a duplicate, unroutable GUI card.
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("state.db").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE state_meta(key TEXT PRIMARY KEY, value TEXT)", nil, nil, nil), SQLITE_OK)
+        for origin in ["cli", "tui", "gui"] {
+            let sql = "INSERT OR REPLACE INTO state_meta VALUES ('gateway.local_policy.v1:test-session', '{\"policy\":{\"source\":\"\(origin)\"}}')"
+            XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            try setState("working", messageCount: 2, source: "local")
+            let classified = await gateway.scan(home: home.path)
+            XCTAssertTrue(classified.errors.isEmpty)
+            XCTAssertEqual(classified.panes.count, origin == "gui" ? 1 : 0, origin)
+            XCTAssertTrue(classified.successfulSources.contains(pane.socket), "Remove any previously misclassified GUI card")
+        }
+        XCTAssertEqual(sqlite3_exec(db, "DELETE FROM state_meta", nil, nil, nil), SQLITE_OK)
         try setState("idle", messageCount: 2, source: "local")
         let clock = Date(timeIntervalSince1970: 1_800_000_000)
         let old = clock.addingTimeInterval(-700)

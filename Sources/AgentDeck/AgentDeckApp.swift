@@ -15,13 +15,13 @@ struct AgentDeckApp: App {
                     captureIfRequested()
                     #if DEBUG
                     if store.demo, CommandLine.arguments.contains("--demo-detail") {
-                        store.selection = store.visible.first?.id; store.showDetail = true
+                        store.selection = store.records.first?.id; store.showDetail = true
                     }
                     RuntimeVerification.startIfRequested(store: store)
                     #endif
                 }
         }
-        .defaultSize(width: 1240, height: 820)
+        .defaultSize(width: 1440, height: 960)
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}

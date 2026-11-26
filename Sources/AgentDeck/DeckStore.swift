@@ -6,15 +6,23 @@ struct SavedState: Codable {
     var seen: Set<String> = []
 }
 
+struct AgentLayoutSlot: Identifiable {
+    let id: Int
+    let record: AgentRecord?
+}
+
 @MainActor
 final class DeckStore: NSObject, ObservableObject {
-    @Published var records: [AgentRecord] = []
+    @Published var records: [AgentRecord] = [] {
+        didSet { stableLayout.update(records, at: lastRefresh ?? Date()) }
+    }
     @Published var selection: String?
     @Published var errors: [String] = []
     @Published var lastRefresh: Date?
     @Published var refreshing = false
     @Published var actionBusy = false
     @Published var actionError: String?
+    @Published var drafts: [String: String] = [:]
     @Published var socketCount = 0
     @Published var showSettings = false
     @Published var showDetail = false
@@ -23,6 +31,7 @@ final class DeckStore: NSObject, ObservableObject {
     @AppStorage("extraSockets") var extraSockets = ""
     @AppStorage("hermesHome") var hermesHome = "~/.hermes"
     private var monitor = Monitor()
+    private var stableLayout = StableAgentLayout()
     private var hermesGateway = HermesGateway()
     private var seen = Set<String>()
     private var loadedEvents = false
@@ -75,14 +84,18 @@ final class DeckStore: NSObject, ObservableObject {
     }
     var live: [AgentRecord] { records.filter { $0.isVisible(at: lastRefresh ?? Date()) } }
     var selected: AgentRecord? { records.first { $0.id == selection } }
-    var visible: [AgentRecord] {
-        live.sorted {
-            let order: [AgentStatus: Int] = [.waiting: 0, .working: 1, .failed: 2, .completed: 3, .idle: 4, .unknown: 5, .offline: 6]
-            let a = order[$0.status] ?? 7, b = order[$1.status] ?? 7
-            return a == b ? $0.id.localizedStandardCompare($1.id) == .orderedAscending : a < b
+    var slots: [AgentLayoutSlot] {
+        let current = Dictionary(uniqueKeysWithValues: live.map { ($0.id, $0) })
+        return stableLayout.slots.enumerated().map { index, id in
+            AgentLayoutSlot(id: index, record: id.flatMap { current[$0] })
         }
     }
+    var visible: [AgentRecord] { slots.compactMap(\.record) }
     func refresh() async {
+        #if DEBUG
+        let verification = CommandLine.arguments.contains("--verify-runtime")
+        if verification && runtimeSockets.isEmpty { return }
+        #endif
         guard !demo, !refreshing else { return }
         refreshing = true
         let generation = scanGeneration
@@ -92,15 +105,21 @@ final class DeckStore: NSObject, ObservableObject {
         let disk = persistence
         let excluded = loadedEvents ? seen : []
         let gateway = hermesGateway
-        async let guiScan = gateway.scan(home: hermesHome)
+        #if DEBUG
+        let onlySockets = verification ? runtimeSockets : nil
+        async let guiScan = verification ? nil : gateway.scan(home: hermesHome)
+        #else
+        let onlySockets: [String]? = nil
+        async let guiScan: HermesGatewayScan? = gateway.scan(home: hermesHome)
+        #endif
         let (scan, events) = await Task.detached(priority: .utility) {
-            (client.scan(extraSockets: extras, tracked: tracked), disk.read(excluding: excluded))
+            (client.scan(extraSockets: extras, tracked: tracked, onlySockets: onlySockets), disk.read(excluding: excluded))
         }.value
         guard generation == scanGeneration, !Task.isCancelled else { return }
         // Publish terminal results before awaiting the independent GUI connection.
         errors = scan.errors; socketCount = scan.socketCount
         ingest(scan, events: events)
-        let gui = await guiScan
+        guard let gui = await guiScan else { return }
         guard generation == scanGeneration, !Task.isCancelled else { return }
         errors += gui.errors
         ingest(ScanResult(panes: gui.panes, errors: gui.errors, successfulSockets: gui.successfulSources, socketCount: 0), events: gui.events)
@@ -108,12 +127,12 @@ final class DeckStore: NSObject, ObservableObject {
     private func ingest(_ scan: ScanResult, events: [AgentEvent]) {
         for event in events where latestEvents[event.paneKey].map({ $0.date <= event.date }) ?? true { latestEvents[event.paneKey] = event }
         _ = monitor.ingest(scan, events: Array(latestEvents.values))
+        lastRefresh = Date()
         records = Array(monitor.records.values)
         let incoming = events.filter { !seen.contains($0.id) }
         if !loadedEvents { seen.formIntersection(Set(events.map(\.id))); loadedEvents = true }
         seen.formUnion(incoming.map(\.id))
         if !incoming.isEmpty { persist() }
-        lastRefresh = Date()
         if !visible.contains(where: { $0.id == selection }) {
             showDetail = false; selection = visible.first?.id
         }
@@ -150,12 +169,13 @@ final class DeckStore: NSObject, ObservableObject {
         }
     }
     func send(_ text: String, to record: AgentRecord, onSuccess: (() -> Void)? = nil) {
+        let sentAt = Date()
         if let ref = record.pane.hermesSession {
-            performAsync { try await self.hermesGateway.send(text, to: ref); self.monitor.sentInput(record.id); onSuccess?() }
+            performAsync { try await self.hermesGateway.send(text, to: ref); self.monitor.sentInput(record.id, now: sentAt); self.records = Array(self.monitor.records.values); onSuccess?() }
             return
         }
         let client = tmux, pane = record.pane
-        perform({ try client.send(text, to: pane) }) { self.monitor.sentInput(pane.id); self.records = Array(self.monitor.records.values); onSuccess?() }
+        perform({ try client.send(text, to: pane) }) { self.monitor.sentInput(pane.id, now: sentAt); self.records = Array(self.monitor.records.values); onSuccess?() }
     }
     func interrupt(_ record: AgentRecord) {
         if let ref = record.pane.hermesSession {
@@ -165,12 +185,24 @@ final class DeckStore: NSObject, ObservableObject {
         perform { try client.interrupt(pane) }
     }
     func terminal(_ record: AgentRecord, revealErrors: Bool = false) {
-        if record.pane.hermesSession != nil {
-            if let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == "Hermes" }) {
-                app.activate(options: []); return
+        if let ref = record.pane.hermesSession {
+            let client = tmux
+            let sockets = Tmux.sockets(extra: extraSockets.components(separatedBy: .newlines) + runtimeSockets)
+            performAsync {
+                do {
+                    // A previously discovered "local" row may belong to the CLI.
+                    // Resolve its exact terminal breadcrumb before choosing a GUI.
+                    let terminal = await Task.detached(priority: .userInitiated) {
+                        Hermes.terminalPane(sessionID: ref.sessionID, home: URL(fileURLWithPath: ref.profileID), tmux: client, sockets: sockets)
+                    }.value
+                    if let terminal { try await TerminalNavigation.open(terminal, using: client); return }
+                    if let app = NSWorkspace.shared.runningApplications.first(where: {
+                        $0.bundleIdentifier == "com.nousresearch.hermes" || $0.localizedName == "Hermes"
+                    }), app.activate(options: []) { return }
+                    throw DeckError.message("未找到这个会话的运行中终端或 Hermes 桌面窗口。请确认会话仍在运行后刷新。")
+                } catch { if revealErrors { self.openMain() }; throw error }
             }
-            actionError = "Hermes GUI 未运行。请打开 Hermes 后选择这个会话。"
-            if revealErrors { openMain() }; return
+            return
         }
         let pane = record.pane, client = tmux
         performAsync {
@@ -216,9 +248,9 @@ final class DeckStore: NSObject, ObservableObject {
     }
     private func loadDemo() {
         let samples: [(AgentKind, String, String, AgentStatus, String)] = [
-            (.codex, "支付服务重构", "payments-api", .working, "• Running swift test\n• Working (2m 18s • esc to interrupt)\n\n› Ask Codex to do anything"),
+            (.codex, "支付服务重构", "payments-api", .working, "## 和 Shopee 的差异\n\n- 去掉了 `toc_domain` 列。\n- **鉴权逻辑**保持一致。\n- 支持 *按需加载* 和嵌套配置。\n\n```swift\nlet scope = \"payments\"\nauthorize(scope)\n```\n\n> 正在运行回归测试…"),
             (.claude, "修复登录重定向", "dashboard", .waiting, "Claude needs your permission\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No"),
-            (.hermes, "整理 API 文档", "developer-docs", .working, "✓ Updated 12 API reference pages\n✓ All internal links checked\n\n文档已更新，新增了鉴权示例和错误码说明。\n\nYou ❯"),
+            (.hermes, "整理 API 文档", "developer-docs", .working, "**文档已更新**，新增鉴权示例。\n\n| 字段 | 类型 |\n| --- | --- |\n| `token` | string |\n| `expires` | number |\n\n1. 补充错误码说明\n2. 检查 [API 文档](https://example.com)\n\nYou ❯"),
             (.codex, "增加回归测试", "payments-api", .completed, "All 28 tests passed.\n\n› Ask Codex to do anything"),
             (.claude, "检查依赖升级", "web-client", .idle, "Dependency review ready.\n❯")
         ]

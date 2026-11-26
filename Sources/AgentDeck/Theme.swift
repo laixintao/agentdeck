@@ -25,6 +25,7 @@ extension AgentKind {
     case .codex: Color(red: 0.70, green: 0.84, blue: 0.95)
     case .claude: Color(red: 0.90, green: 0.64, blue: 0.48)
     case .hermes: Color(red: 0.74, green: 0.67, blue: 0.98)
+    case .agy: Color(red: 0.55, green: 0.82, blue: 0.78)
     case .custom: DeckTheme.muted
     } }
 }
@@ -42,6 +43,43 @@ struct AgentIcon: View {
     let kind: AgentKind
     var size: CGFloat = 36
     var body: some View { AnimatedAgentIcon(kind: kind, status: .idle, size: size) }
+}
+
+struct AgentCardBorder: View {
+    let status: AgentStatus
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 15)
+                .stroke(status == .waiting || status == .failed ? status.color.opacity(0.4) : DeckTheme.line, lineWidth: 1)
+            if status == .working {
+                if reduceMotion {
+                    RoundedRectangle(cornerRadius: 15).stroke(status.color.opacity(0.75), lineWidth: 2)
+                } else {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
+                        Canvas { context, size in
+                            let outline = RoundedRectangle(cornerRadius: 14)
+                                .path(in: CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1))
+                            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4) / 4
+                            // A fading trail follows the rounded outline and wraps
+                            // across its start without a gap between revolutions.
+                            for segment in 0..<24 {
+                                let start = (phase + Double(segment) / 120).truncatingRemainder(dividingBy: 1)
+                                let end = start + 1.0 / 120
+                                let color = status.color.opacity(0.12 + Double(segment) / 23 * 0.88)
+                                let style = StrokeStyle(lineWidth: 2, lineCap: .butt)
+                                context.stroke(outline.trimmedPath(from: start, to: min(1, end)), with: .color(color), style: style)
+                                if end > 1 {
+                                    context.stroke(outline.trimmedPath(from: 0, to: end - 1), with: .color(color), style: style)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
 }
 
 struct AnimatedAgentIcon: View {
@@ -102,6 +140,9 @@ struct AnimatedAgentIcon: View {
                 .clipShape(RoundedRectangle(cornerRadius: size * 0.18))
                 .rotationEffect(.degrees(working ? sin(time * 3) * 5 : 0))
                 .offset(y: working ? sin(time * 3) * 1.5 : 0)
+        case .agy:
+            Image(systemName: "a.circle").font(.system(size: size * 0.55, weight: .medium))
+                .offset(y: working ? sin(time * 3) * size * 0.035 : 0)
         case .custom:
             Image(systemName: "terminal").font(.system(size: size * 0.42)).opacity(working ? 0.6 + (sin(time * 3) + 1) * 0.2 : 1)
         }

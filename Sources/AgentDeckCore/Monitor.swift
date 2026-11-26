@@ -11,7 +11,21 @@ public struct ScreenSignal: Equatable, Sendable {
             return Self(status: .waiting, reason: "Agent 请求回答或批准 · 终端标题")
         }
         let lines = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+        if kind == .agy { return AgyTerminal.signal(lines) }
         let tail = lines.suffix(14).joined(separator: "\n")
+        if kind == .hermes {
+            let footer = lines.suffix(6)
+            // Hermes keeps an editable prompt during execution, but changes its
+            // hint to redirect/queue. Its idle footer has a constantly ticking
+            // clock, so neither prompt presence nor changing pixels mean busy.
+            if footer.contains(where: { $0.contains("type to redirect this turn") || $0.contains("enter interrupt") && $0.contains("tab queue") }) {
+                return Self(status: .working, reason: "Hermes 当前执行 / 重定向页脚")
+            }
+            if footer.contains(where: { $0.hasPrefix("☤ ") && $0.contains("/ commands") && $0.contains("! shell") }),
+               footer.contains(where: { $0 == "❯" || $0.hasPrefix("❯ ") }) {
+                return Self(status: .idle, reason: "Hermes 输入框已就绪 · 空闲页脚")
+            }
+        }
         // Only inspect the current footer; never search old scrollback for an error or prompt.
         let dialog = lines.suffix(5).joined(separator: "\n")
         if (kind == .codex && dialog.contains("to submit") && (dialog.contains("to navigate questions") || dialog.contains("to navigate fields")))
@@ -32,8 +46,8 @@ public struct ScreenSignal: Equatable, Sendable {
         switch kind {
         case .codex: ready = lines.suffix(7).contains { $0.hasPrefix("›") }
         case .claude: ready = lines.suffix(7).contains { $0 == "❯" || $0.hasPrefix("❯ ") || $0 == ">" } && !tail.contains("…")
-        case .hermes: ready = lines.suffix(6).contains { $0.hasPrefix("you ❯") || $0.hasPrefix("you ›") || $0 == "❯" || $0.hasPrefix("hermes ❯") }
-        case .custom: ready = false
+        case .hermes: ready = lines.suffix(6).contains { $0.hasPrefix("you ❯") || $0.hasPrefix("you ›") || $0 == "❯" || $0.hasPrefix("❯ ") || $0.hasPrefix("hermes ❯") }
+        case .agy, .custom: ready = false
         }
         if ready { return Self(status: .idle, reason: "Agent 已回到输入提示符 · 屏幕识别") }
         return nil
@@ -60,6 +74,10 @@ public struct Monitor: Sendable {
             }
             if let sessionID = pane.sessionID { record.lastSessionID = sessionID }
             let previous = record.status
+            let signal = pane.captureOK ? ScreenSignal.read(pane) : nil
+            if signal?.status == .idle, !pane.dead, pane.agentRunning {
+                if record.idleObservedAt == nil { record.idleObservedAt = now }
+            } else { record.idleObservedAt = nil }
             let changed = pane.captureOK && record.pane.output != pane.output
             record.isPresent = true; record.lastSeen = now
             if changed { record.lastChanged = now }
@@ -77,6 +95,7 @@ public struct Monitor: Sendable {
                 record.status = event.status; record.reason = "\(event.summary) · 精确事件"
                 record.inputSentAt = nil
                 if event.status == .working { record.hasWorked = true }
+                record.idleObservedAt = nil
             }
             // The gateway owns execution state; terminal silence or an older completion
             // must never override a new running/waiting turn.
@@ -94,10 +113,17 @@ public struct Monitor: Sendable {
                 record.status = .offline; record.reason = "Agent 进程已退出；未收到完成信号"
             } else if !pane.captureOK {
                 record.reason = "暂时无法读取终端；保留上次状态"
-            } else if let signal = ScreenSignal.read(pane) {
+            } else if let signal {
                 if signal.status == .idle {
                     if [.unknown, .idle].contains(record.status) {
                         record.status = .idle; record.reason = signal.reason
+                    } else if now.timeIntervalSince(record.idleObservedAt ?? now) >= 2,
+                              record.inputSentAt.map({ now.timeIntervalSince($0) >= 5 }) ?? true,
+                              [.working, .waiting].contains(record.status) {
+                        // Repeated ready observations settle liveness, not task
+                        // success. Completion still requires an explicit event.
+                        record.status = .idle; record.reason = signal.reason + " · 连续确认，未推断任务完成"
+                        record.inputSentAt = nil
                     } else if record.status == .waiting, record.lastEvent?.status != .waiting {
                         record.status = record.hasWorked ? .working : .idle
                         record.reason = "确认提示已消失；等待明确的任务结束信号"
@@ -139,8 +165,12 @@ public struct Monitor: Sendable {
     public mutating func forget(_ key: String) { records.removeValue(forKey: key) }
     public mutating func sentInput(_ key: String, now: Date = Date()) {
         guard var record = records[key] else { return }
+        // The send acknowledgement can arrive after the agent's response.
+        // Preserve lifecycle events observed since this send began.
+        if let event = record.lastEvent, event.date >= now { return }
         record.status = .working; record.reason = "已发送输入，等待 Agent 响应"; record.hasWorked = true; record.lastChanged = now; record.statusSince = now
         record.inputSentAt = now
+        record.idleObservedAt = nil
         records[key] = record
     }
 }
