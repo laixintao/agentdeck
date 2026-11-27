@@ -333,6 +333,23 @@ final class FloatingAgentsController: NSObject {
             pane.terminalPaneIndex = index % 3
             let first = index / 3 * 3
             pane.terminalLayout = TerminalWindowLayout.parse("abcd,120x40,0,0{59x40,0,0,\(first),60x40,60,0[60x19,60,0,\(first + 1),60x20,60,20,\(first + 2)]}")
+            if index == 0 {
+                pane.output = """
+                ## 检查结果
+
+                已核对当前项目的配置与运行日志。
+
+                - 服务启动正常，连接检查已通过。
+                - 保留已有设置，待确认的改动已单独列出。
+                - 文档中的示例与实际命令保持一致。
+
+                下一步可以检查部署结果，再运行完整回归。
+
+                > 此处展示较长的终端回复，用于检查中文换行与预览阅读效果。
+
+                当前会话已回到输入框，可以继续发送下一条消息。
+                """
+            }
             var record = AgentRecord(pane: pane, now: Date())
             record.status = [.working, .waiting, .completed, .failed, .idle][index % 5]
             return record
@@ -357,6 +374,7 @@ final class FloatingAgentsController: NSObject {
               moved.isEmpty, clipped.isEmpty else { throw DeckError.message("Growing 7 to 10: count=\(strip.layout.frames.count), before=\(initialFrame), after=\(strip.panel.frame), viewport=\(strip.layout.viewportFrame), moved=\(moved), clipped=\(clipped)") }
         strip.showPreview(for: fixtures[0].id)
         try await Task.sleep(for: .milliseconds(100))
+        guard NSScreen.screens.contains(where: { $0.visibleFrame.contains(strip.preview.frame) }) else { throw DeckError.message("Hover preview extends beyond the visible screen") }
         strip.savePreviewImage(to: snapshotDirectory.appendingPathComponent("floating-tmux-preview.png"))
         strip.hidePreview()
         let card = NSHostingView(rootView: AgentCard(store: fixtureStore, record: fixtures[0], onOpen: {})
@@ -650,42 +668,44 @@ private struct FloatingAgentPreview: View {
     let record: AgentRecord
     private var output: String {
         let text = record.pane.previewOutput ?? TerminalTelemetry.preview(record.pane.output, kind: record.pane.kind)
-        return String(text.split(separator: "\n", omittingEmptySubsequences: false).suffix(8).joined(separator: "\n").suffix(1400))
+        return String(text.split(separator: "\n", omittingEmptySubsequences: false).suffix(24).joined(separator: "\n").suffix(4800))
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top, spacing: 8) {
-                Circle().fill(record.status.color).frame(width: 6, height: 6).padding(.top, 5)
-                Text(record.pane.title.isEmpty ? record.pane.project : record.pane.title)
-                    .font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                Spacer(minLength: 4)
-                Text(record.pane.kind.title).font(.system(size: 10)).foregroundStyle(DeckTheme.muted)
-            }.frame(height: 34, alignment: .topLeading)
-            Label(record.pane.directory.isEmpty ? record.pane.location : (record.pane.directory as NSString).abbreviatingWithTildeInPath, systemImage: "folder")
-                .font(.system(size: 10, design: .monospaced)).foregroundStyle(DeckTheme.muted)
-                .lineLimit(2).truncationMode(.middle)
-                .frame(height: 28, alignment: .topLeading)
-            if record.pane.hermesSession == nil {
-                TmuxLocationPreview(pane: record.pane)
-            }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle().fill(record.status.color).frame(width: 6, height: 6).padding(.top, 6)
+                        Text(record.pane.title.isEmpty ? record.pane.project : record.pane.title)
+                            .font(.system(size: 14, weight: .semibold)).lineLimit(2)
+                    }
+                    Text(record.pane.kind.title).font(.system(size: 11)).foregroundStyle(DeckTheme.muted)
+                    Label(record.pane.directory.isEmpty ? record.pane.location : (record.pane.directory as NSString).abbreviatingWithTildeInPath, systemImage: "folder")
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(DeckTheme.muted)
+                        .lineLimit(2).truncationMode(.middle)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if record.pane.hermesSession == nil {
+                    TmuxLocationPreview(pane: record.pane)
+                }
+            }.frame(height: 96, alignment: .top)
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 0) {
-                        MarkdownOutput(output: output.isEmpty ? "暂无输出" : output, fontSize: 10).equatable()
+                        MarkdownOutput(output: output.isEmpty ? "暂无输出" : output, fontSize: 12).equatable()
                             .foregroundStyle(DeckTheme.text.opacity(0.88))
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(9)
+                            .padding(11)
                         Color.clear.frame(height: 1).id("latest-output")
                     }
                 }.scrollIndicators(.hidden).defaultScrollAnchor(.bottom)
                     .onChange(of: output) { _, _ in proxy.scrollTo("latest-output", anchor: .bottom) }
-            }.frame(height: 112).background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 7))
+            }.frame(height: 252).background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 7))
             HStack {
                 Text(record.status.title)
                 Spacer()
                 if let usage = record.pane.contextUsage { Text("Context \(usage.label)") }
-            }.font(.system(size: 10)).foregroundStyle(DeckTheme.muted)
-        }.padding(12).frame(width: 326)
+            }.font(.system(size: 11)).foregroundStyle(DeckTheme.muted)
+        }.padding(14).frame(width: 480)
             .foregroundStyle(DeckTheme.text)
             .background(DeckTheme.surface.opacity(0.97), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))

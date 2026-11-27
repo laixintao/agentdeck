@@ -12,14 +12,9 @@ struct TmuxLocationPreview: View {
         pane.terminalPaneIndex.map { "\($0) · \(pane.paneID)" } ?? pane.paneID
     }
     var body: some View {
-        HStack(spacing: 10) {
-            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
-                row("Session", pane.session)
-                row("Window", window)
-                row("Pane", paneLabel)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            if let layout = pane.terminalLayout {
-                VStack(spacing: 6) {
+        VStack(spacing: 5) {
+            Group {
+                if let layout = pane.terminalLayout {
                     ZStack(alignment: .topTrailing) {
                         TmuxPaneMap(layout: layout, target: pane.paneID)
                         if layout.zoomed {
@@ -28,20 +23,25 @@ struct TmuxLocationPreview: View {
                                 .background(DeckTheme.surface, in: RoundedRectangle(cornerRadius: 3))
                                 .help("窗口已放大；示意图显示完整分屏布局")
                         }
-                    }.frame(height: 60)
-                    if let windows = pane.terminalWindowIndices, !windows.isEmpty {
-                        TmuxWindowDots(windows: windows, selected: Int(pane.window))
                     }
-                }.frame(width: 106)
-            }
-        }.frame(minHeight: 74).accessibilityElement(children: .combine)
-    }
-    private func row(_ label: String, _ value: String) -> some View {
-        GridRow {
-            Text(label).font(.system(size: 9)).foregroundStyle(DeckTheme.muted)
-            Text(value).font(.system(size: 10, weight: .medium, design: .monospaced))
-                .lineLimit(1).truncationMode(.middle).help(value)
-        }
+                } else {
+                    Image(systemName: "terminal").font(.system(size: 24)).foregroundStyle(DeckTheme.muted)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }.frame(height: 60)
+            Group {
+                if let windows = pane.terminalWindowIndices, !windows.isEmpty {
+                    TmuxWindowDots(windows: windows, selected: Int(pane.window), compactWidth: 124)
+                } else { Color.clear }
+            }.frame(height: 5)
+            Text(pane.session)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(DeckTheme.text).lineLimit(1).truncationMode(.middle)
+                .frame(height: 14)
+        }.frame(width: 124, height: 92, alignment: .top)
+            .help("Session \(pane.session) · Window \(window) · Pane \(paneLabel)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Session \(pane.session)，Window \(window)，Pane \(paneLabel)")
     }
 }
 
