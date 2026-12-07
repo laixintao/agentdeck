@@ -141,6 +141,19 @@ public struct AgentRecord: Identifiable, Sendable {
     public var isPresent = true
     public var id: String { pane.id }
     public init(pane: Pane, now: Date) { self.pane = pane; lastSessionID = pane.sessionID; lastChanged = now; lastSeen = now; statusSince = now }
+    public static let completionHighlightDuration: TimeInterval = 120
+    public var completedAt: Date? {
+        guard status == .completed else { return nil }
+        if pane.dead { return statusSince }
+        if let event = lastEvent, event.status == .completed { return event.date }
+        if pane.hermesSession != nil, let interaction = pane.lastInteractionAt { return min(statusSince, interaction) }
+        return statusSince
+    }
+    /// Display-only emphasis. Polling and output changes must not restart the fade.
+    public func completionHighlight(at now: Date) -> Double {
+        guard isPresent, let completedAt else { return 0 }
+        return min(1, max(0, 1 - now.timeIntervalSince(completedAt) / Self.completionHighlightDuration))
+    }
     public func isVisible(at now: Date) -> Bool {
         guard isPresent, status != .offline else { return false }
         guard pane.hermesSession != nil else { return true }

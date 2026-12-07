@@ -6,10 +6,7 @@ struct ContentView: View {
     @ObservedObject var store: DeckStore
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            agents
-        }
+        agents
         .background(DeckTheme.background).foregroundStyle(DeckTheme.text)
         .tint(DeckTheme.accent).preferredColorScheme(.dark)
         .frame(minWidth: 800, minHeight: 540)
@@ -25,17 +22,8 @@ struct ContentView: View {
             Button("好", role: .cancel) { store.actionError = nil }
         } message: { Text(store.actionError ?? "") }
     }
-    private var header: some View {
-        HStack(spacing: 18) {
-            Text("AgentDeck").font(.system(size: 20, weight: .semibold, design: .rounded))
-            if store.demo { Text("演示").font(.system(size: 12)).foregroundStyle(DeckTheme.muted) }
-            Spacer()
-            Button { store.showSettings = true } label: { Image(systemName: "slider.horizontal.3").frame(width: 28, height: 28) }
-                .buttonStyle(.plain).foregroundStyle(store.errors.isEmpty ? DeckTheme.muted : AgentStatus.waiting.color).help(store.errors.isEmpty ? "设置" : store.errors.joined(separator: "\n")).accessibilityLabel("设置")
-        }.padding(.horizontal, 28).padding(.top, 30).padding(.bottom, 22)
-    }
     private var agents: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 0) {
             if store.visible.isEmpty {
                 VStack(spacing: 18) {
                     Image(systemName: "square.grid.2x2").font(.system(size: 32, weight: .light)).foregroundStyle(DeckTheme.muted)
@@ -43,48 +31,66 @@ struct ContentView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 GeometryReader { geometry in
-                    let columnCount = min(4, max(2, Int((geometry.size.width - 4 + 16) / (280 + 16))))
+                    let slots = store.slots
+                    let columnCount = min(4, max(2, Int(geometry.size.width / 280)))
+                    let rowCount = max(1, (slots.count + columnCount - 1) / columnCount)
+                    let paneHeight = max(320, geometry.size.height / CGFloat(rowCount))
                     ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columnCount), alignment: .leading, spacing: 16) {
-                            ForEach(store.slots) { slot in
-                              if let record = slot.record {
-                                AgentCard(store: store, record: record) { store.selection = record.id; store.showDetail = true }.id(record.id)
-                                    .contextMenu {
-                                        Button(record.pane.hermesSession == nil ? "打开 tmux" : "打开 Hermes") { store.terminal(record) }
-                                            .disabled(store.demo || store.actionBusy)
-                                    }
-                              } else {
-                                Color.clear.frame(height: 480).accessibilityHidden(true)
-                              }
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0, alignment: .top), count: columnCount), alignment: .leading, spacing: 0) {
+                            ForEach(slots) { slot in
+                                if let record = slot.record {
+                                    AgentCard(store: store, record: record, height: paneHeight) { store.selection = record.id; store.showDetail = true }.id(record.id)
+                                        .contextMenu {
+                                            Button(record.pane.hermesSession == nil ? "打开 tmux" : "打开 Hermes") { store.terminal(record) }
+                                                .disabled(store.demo || store.actionBusy)
+                                        }
+                                } else {
+                                    Color.clear.frame(height: paneHeight).accessibilityHidden(true)
+                                }
                             }
-                        }.padding(2).padding(.bottom, 28)
-                    }.scrollIndicators(.hidden)
+                        }
+                    }.scrollIndicators(.never)
                 }
             }
-        }.padding(.horizontal, 26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
 struct AgentCard: View {
     @ObservedObject var store: DeckStore
     let record: AgentRecord
+    var height: CGFloat = 480
     var onOpen: () -> Void
-    @State private var hovered = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        TimelineView(.animation(minimumInterval: 1, paused: record.completionHighlight(at: Date()) == 0)) { timeline in
+            content(completionEmphasis: record.completionHighlight(at: timeline.date))
+        }
+    }
+    private func content(completionEmphasis: Double) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Button(action: onOpen) {
                     HStack(spacing: 12) {
-                        AnimatedAgentIcon(kind: record.pane.kind, status: record.status == .working ? .idle : record.status, size: 44)
-                        Text(record.pane.title.isEmpty ? record.pane.project : record.pane.title)
-                            .font(.system(size: 15, weight: .semibold)).lineLimit(2)
+                        AnimatedAgentIcon(kind: record.pane.kind, status: record.status, size: 36, completionEmphasis: completionEmphasis)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(record.pane.title.isEmpty ? record.pane.project : record.pane.title)
+                                .font(.system(size: 15, weight: .semibold))
+                                .lineLimit(record.pane.hermesSession == nil ? 1 : 2)
+                            if record.pane.hermesSession == nil {
+                                Text("tmux · \(record.pane.session)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(DeckTheme.muted)
+                                    .lineLimit(1).truncationMode(.middle)
+                                    .help("tmux session: \(record.pane.session)")
+                            }
+                        }
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).help(record.status.title + " · 查看详情")
-                    .accessibilityLabel("\(record.pane.kind.title)，\(record.status.title)，查看详情")
+                    .accessibilityLabel("\(record.pane.kind.title)，\(record.status.title)" + (record.pane.hermesSession == nil ? "，tmux session \(record.pane.session)" : "") + "，查看详情")
                 Button { store.terminal(record) } label: {
                     Image(systemName: "arrow.up.forward.app").font(.system(size: 14))
                         .frame(width: 30, height: 30)
-                        .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+                        .background(DeckTheme.panel)
                 }.buttonStyle(.plain).foregroundStyle(DeckTheme.muted)
                     .help(record.pane.hermesSession == nil ? "跳转到对应 tmux pane" : "打开 Hermes")
                     .accessibilityLabel(record.pane.hermesSession == nil ? "打开 tmux" : "打开 Hermes")
@@ -93,14 +99,16 @@ struct AgentCard: View {
                     TmuxPaneThumbnail(pane: record.pane).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
-            }.frame(height: 48)
+            }.frame(height: 40).padding(.horizontal, 12).padding(.vertical, 8)
+            AgentActivityStatus(status: record.status, completionEmphasis: completionEmphasis)
             LiveOutputPreview(output: record.pane.previewOutput ?? TerminalTelemetry.preview(record.pane.output, kind: record.pane.kind))
             ContextMeter(usage: record.pane.contextUsage)
+                .padding(.horizontal, 12).padding(.vertical, 10)
             AgentComposer(store: store, record: record)
-        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).frame(height: 480)
-            .background(hovered ? DeckTheme.panel : DeckTheme.surface, in: RoundedRectangle(cornerRadius: 15))
-            .overlay(AgentCardBorder(status: record.status))
-            .onHover { hovered = $0 }
+        }.frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
+            .background(DeckTheme.surface.overlay(AgentStatus.completed.color.opacity(0.10 * completionEmphasis)))
+            .overlay(alignment: .trailing) { Rectangle().fill(DeckTheme.line).frame(width: 1).allowsHitTesting(false) }
+            .overlay(alignment: .bottom) { Rectangle().fill(DeckTheme.line).frame(height: 1).allowsHitTesting(false) }
     }
 }
 
@@ -117,11 +125,11 @@ struct LiveOutputPreview: View {
                         .padding(10)
                       Color.clear.frame(height: 1).id("latest-output")
                     }
-                }.scrollIndicators(.hidden).defaultScrollAnchor(.bottom)
+                }.scrollIndicators(.never).defaultScrollAnchor(.bottom)
                     .onAppear { proxy.scrollTo("latest-output", anchor: .bottom) }
                     .onChange(of: output) { _, _ in proxy.scrollTo("latest-output", anchor: .bottom) }
             }
-        }.frame(maxHeight: .infinity).background(Color.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+        }.frame(maxHeight: .infinity).background(Color.black.opacity(0.16))
     }
 }
 

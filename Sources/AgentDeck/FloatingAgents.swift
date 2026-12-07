@@ -624,7 +624,7 @@ private struct FloatingAgentsView: View {
             if !store.visible.isEmpty {
                 Group {
                     if layout.overflowing {
-                        ScrollView(.horizontal) { icons }.scrollIndicators(.hidden)
+                        ScrollView(.horizontal) { icons }.scrollIndicators(.never)
                     } else { icons.frame(maxWidth: .infinity, alignment: .leading) }
                 }
                     .background(GeometryReader { geometry in Color.clear.preference(key: FloatingViewportFrame.self, value: geometry.frame(in: .named("floating-panel"))) })
@@ -697,7 +697,7 @@ private struct FloatingAgentPreview: View {
                             .padding(11)
                         Color.clear.frame(height: 1).id("latest-output")
                     }
-                }.scrollIndicators(.hidden).defaultScrollAnchor(.bottom)
+                }.scrollIndicators(.never).defaultScrollAnchor(.bottom)
                     .onChange(of: output) { _, _ in proxy.scrollTo("latest-output", anchor: .bottom) }
             }.frame(height: 252).background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 7))
             HStack {

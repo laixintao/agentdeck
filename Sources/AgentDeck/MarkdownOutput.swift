@@ -50,7 +50,7 @@ private struct MarkdownBlock: View {
                         .font(.system(size: fontSize, design: .monospaced))
                         .fixedSize(horizontal: true, vertical: true)
                         .padding(.bottom, 2)
-                }
+                }.scrollIndicators(.never)
             }
             .padding(9).frame(maxWidth: .infinity, alignment: .leading)
             .background(DeckTheme.panel.opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
@@ -119,7 +119,7 @@ private struct MarkdownBlock: View {
                     }
                 }
             }.fixedSize(horizontal: true, vertical: false)
-        }
+        }.scrollIndicators(.never)
     }
 
     private func alignment(_ column: PresentationIntent.TableColumn) -> Alignment {

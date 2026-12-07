@@ -35,11 +35,11 @@ struct AgentComposer: View {
                 Button(action: send) {
                     Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(DeckTheme.background).frame(width: 32, height: 32)
-                        .background(DeckTheme.accent.opacity(canSend && hasMessage ? 1 : 0.35), in: RoundedRectangle(cornerRadius: 9))
+                        .background(DeckTheme.accent.opacity(canSend && hasMessage ? 1 : 0.35))
                 }.buttonStyle(.plain).disabled(!canSend || !hasMessage)
                     .help("发送消息（Return）").accessibilityLabel("发送消息")
             }
-        }.padding(8).background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 12))
+        }.padding(8).background(DeckTheme.panel)
             .confirmationDialog("中断当前任务？", isPresented: $confirmInterrupt) {
                 Button("中断任务", role: .destructive) { store.interrupt(record) }
             }

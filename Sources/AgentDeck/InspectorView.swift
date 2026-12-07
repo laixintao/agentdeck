@@ -69,7 +69,7 @@ struct InspectorView: View {
                                 .frame(width: max(0, geometry.size.width - 48), alignment: .leading)
                         }
                     }.frame(minWidth: max(0, geometry.size.width - 48), minHeight: max(0, geometry.size.height - 48), alignment: .topLeading).padding(24).id("bottom")
-                }.foregroundStyle(DeckTheme.text.opacity(0.84)).background(Color.black.opacity(0.18))
+                }.scrollIndicators(.never).foregroundStyle(DeckTheme.text.opacity(0.84)).background(Color.black.opacity(0.18))
                     .onAppear { proxy.scrollTo("bottom", anchor: .bottomLeading) }
                     .onChange(of: record.pane.output) { _, _ in if followOutput { proxy.scrollTo("bottom", anchor: .bottomLeading) } }
               }

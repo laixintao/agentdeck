@@ -39,53 +39,74 @@ struct StatusPill: View {
             .padding(.horizontal, 9).padding(.vertical, 6).background(status.color.opacity(0.09), in: Capsule())
     }
 }
+
+struct AgentActivityStatus: View {
+    let status: AgentStatus
+    var completionEmphasis: Double = 0
+    private var prominent: Bool { [.working, .waiting, .failed].contains(status) }
+    private var color: Color { status == .completed ? DeckTheme.muted : status.color }
+    private var title: String {
+        switch status {
+        case .working: "运行中"
+        case .waiting: "等待你回答 / 确认"
+        default: status.title
+        }
+    }
+
+    var body: some View {
+        label
+            .foregroundStyle(prominent ? DeckTheme.background : color)
+            .background(prominent ? color : color.opacity(0.10))
+            .overlay {
+                if status == .completed {
+                    label.foregroundStyle(status.color).background(status.color.opacity(0.20))
+                        .opacity(completionEmphasis).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .accessibilityElement(children: .ignore).accessibilityLabel(title)
+    }
+
+    private var label: some View {
+        HStack(spacing: 7) {
+            if status == .working {
+                WorkingActivityIndicator()
+            } else {
+                Image(systemName: status == .waiting ? "questionmark.bubble.fill" : status.symbol)
+                    .font(.system(size: 12, weight: .semibold)).frame(width: 14)
+            }
+            Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).frame(height: 26)
+    }
+}
+
+private struct WorkingActivityIndicator: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 12, paused: reduceMotion)) { timeline in
+            let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 2) {
+                ForEach(0..<3) { index in
+                    Rectangle().frame(width: 3, height: 5 + (sin(time * 5 + Double(index) * 1.6) + 1) * 4.5)
+                }
+            }.frame(width: 14, height: 14)
+        }.accessibilityHidden(true)
+    }
+}
+
 struct AgentIcon: View {
     let kind: AgentKind
     var size: CGFloat = 36
     var body: some View { AnimatedAgentIcon(kind: kind, status: .idle, size: size) }
 }
 
-struct AgentCardBorder: View {
-    let status: AgentStatus
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 15)
-                .stroke(status == .waiting || status == .failed ? status.color.opacity(0.4) : DeckTheme.line, lineWidth: 1)
-            if status == .working {
-                if reduceMotion {
-                    RoundedRectangle(cornerRadius: 15).stroke(status.color.opacity(0.75), lineWidth: 2)
-                } else {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
-                        Canvas { context, size in
-                            let outline = RoundedRectangle(cornerRadius: 14)
-                                .path(in: CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1))
-                            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4) / 4
-                            // A fading trail follows the rounded outline and wraps
-                            // across its start without a gap between revolutions.
-                            for segment in 0..<24 {
-                                let start = (phase + Double(segment) / 120).truncatingRemainder(dividingBy: 1)
-                                let end = start + 1.0 / 120
-                                let color = status.color.opacity(0.12 + Double(segment) / 23 * 0.88)
-                                let style = StrokeStyle(lineWidth: 2, lineCap: .butt)
-                                context.stroke(outline.trimmedPath(from: start, to: min(1, end)), with: .color(color), style: style)
-                                if end > 1 {
-                                    context.stroke(outline.trimmedPath(from: 0, to: end - 1), with: .color(color), style: style)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }.allowsHitTesting(false).accessibilityHidden(true)
-    }
-}
-
 struct AnimatedAgentIcon: View {
     let kind: AgentKind
     let status: AgentStatus
     var size: CGFloat = 60
+    var completionEmphasis: Double = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion || ![.working, .waiting].contains(status))) { timeline in
@@ -109,6 +130,7 @@ struct AnimatedAgentIcon: View {
                         .font(.system(size: size * 0.15, weight: .bold)).foregroundStyle(DeckTheme.background)
                         .frame(width: size * 0.29, height: size * 0.29).background(status.color, in: Circle())
                         .offset(x: size * 0.39, y: size * 0.37)
+                        .opacity(status == .completed ? completionEmphasis : 1)
                 }
                 glyph(time: t, working: working).foregroundStyle(kind.color)
                 if status == .waiting {
