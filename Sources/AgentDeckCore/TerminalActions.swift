@@ -70,7 +70,7 @@ extension Tmux {
     }
 
     private func sessionID(for pane: Pane) throws -> String {
-        let identity = try call(["display-message", "-p", "-t", pane.paneID, "#{pid}|#{pane_pid}|#{session_id}"], socket: pane.socket)
+        let identity = try call(["display-message", "-p", "-t", pane.paneID, "#{pid}|\(Self.rootPIDFormat)|#{session_id}"], socket: pane.socket)
             .trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "|")
         guard identity.count == 3, identity[0] == String(pane.serverPID), identity[1] == String(pane.pid),
               identity[2].hasPrefix("$"), Int(identity[2].dropFirst()) != nil else { throw DeckError.message("这个 pane 已被替换，请刷新后重试。") }
@@ -111,7 +111,10 @@ extension Tmux {
         }
         let rootIsAgent = pane.kind == .custom || entries.first(where: { $0.pid == pane.pid }).flatMap { AgentKind.detect($0.command) } == pane.kind
         let originalRemain = try call(["show-options", "-p", "-qv", "-t", pane.paneID, "remain-on-exit"], socket: pane.socket).trimmingCharacters(in: .whitespacesAndNewlines)
-        if rootIsAgent { _ = try call(["set-option", "-p", "-t", pane.paneID, "remain-on-exit", "on"], socket: pane.socket) }
+        if rootIsAgent {
+            _ = try call(["set-option", "-pF", "-t", pane.paneID, "@agentdeck_root_pid", "#{pane_pid}"], socket: pane.socket)
+            _ = try call(["set-option", "-p", "-t", pane.paneID, "remain-on-exit", "on"], socket: pane.socket)
+        }
         var expectedPane = pane
         defer {
             if rootIsAgent, (try? validate(expectedPane)) != nil {
@@ -163,11 +166,12 @@ extension Tmux {
         let pid = try call(["display-message", "-p", "-t", pane.paneID, "#{pane_pid}"], socket: pane.socket).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let value = Int(pid) else { throw DeckError.message("无法确认恢复后的 shell。") }
         restored.pid = value
+        restored.lastKnownRootPID = nil
         try clearAgentMarkers(restored)
         return restored
     }
     private func clearAgentMarkers(_ pane: Pane) throws {
         try validate(pane)
-        for option in ["@agentdeck_kind", "@agentdeck_title"] { _ = try call(["set-option", "-pu", "-t", pane.paneID, option], socket: pane.socket) }
+        for option in ["@agentdeck_kind", "@agentdeck_title", "@agentdeck_root_pid"] { _ = try call(["set-option", "-pu", "-t", pane.paneID, option], socket: pane.socket) }
     }
 }

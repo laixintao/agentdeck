@@ -28,6 +28,13 @@ final class TerminalWindowLayoutTests: XCTestCase {
         fields[3] = "%99"
         XCTAssertNil(Tmux.parse(fields.joined(separator: Tmux.separator), socket: "/tmp/test", processes: [], tracked: [:])?.terminalLayout)
     }
+    func testJSONLayoutUsesPaneIDsAcrossVersions() throws {
+        let json = #"{"V":2,"L":{"t":"h","w":80,"h":24,"x":0,"y":0,"c":[{"t":"p","w":39,"h":24,"x":0,"y":0,"i":0,"I":"%3"},{"t":"p","w":40,"h":24,"x":40,"y":0,"i":1,"I":"%8"}]}}"#
+        let legacy = "abcd,80x24,0,0{39x24,0,0,3,40x24,40,0,8}"
+        let layout = try XCTUnwrap(TerminalWindowLayout.parse(json, zoomed: true))
+        XCTAssertEqual(layout, TerminalWindowLayout.parse(legacy, zoomed: true))
+        XCTAssertNil(TerminalWindowLayout.parse(json.replacingOccurrences(of: "%8", with: "%3")))
+    }
     func testLiveTmuxLayoutIncludesNonAgentPanesWithoutChangingSelection() throws {
         guard ProcessInfo.processInfo.environment["AGENTDECK_INTEGRATION"] == "1" else { throw XCTSkip("Requires isolated tmux") }
         let root = URL(fileURLWithPath: "/private/tmp/ad-layout-" + UUID().uuidString)

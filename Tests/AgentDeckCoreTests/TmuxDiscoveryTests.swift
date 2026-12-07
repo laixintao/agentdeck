@@ -2,6 +2,16 @@ import XCTest
 @testable import AgentDeckCore
 
 final class TmuxDiscoveryTests: XCTestCase {
+    func testDeadPaneWithHiddenRootPIDKeepsItsTrackedIdentity() throws {
+        let row = ["1", "work", "0", "%1", "-1", "", "/tmp", "", "", "1", "0"].joined(separator: Tmux.separator)
+        let socket = Tmux.canonicalSocket("/private/tmp/ad-dead-pane")
+        let key = "\(socket)|1|%1|123"
+        let pane = try XCTUnwrap(Tmux.parse(row, socket: socket, processes: [], tracked: [key: .codex]))
+        XCTAssertEqual(pane.id, key)
+        XCTAssertEqual(pane.pid, -1)
+        XCTAssertTrue(pane.dead)
+        XCTAssertNil(Tmux.parse(row, socket: socket, processes: [], tracked: [key: .codex, "\(socket)|1|%1|124": .claude]))
+    }
     func testDiscoveryPreservesFieldsAndUnicodeWithoutTerminalLocale() throws {
         guard ProcessInfo.processInfo.environment["AGENTDECK_INTEGRATION"] == "1" else { throw XCTSkip("Requires isolated tmux") }
         let root = URL(fileURLWithPath: "/private/tmp/ad-locale-" + String(UUID().uuidString.prefix(8)))

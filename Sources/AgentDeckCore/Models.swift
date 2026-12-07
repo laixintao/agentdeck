@@ -70,7 +70,9 @@ public struct Pane: Codable, Identifiable, Equatable, Sendable {
     public var agentPID: Int? = nil
     public var agentStartedAt: String? = nil
     public var lastInteractionAt: Date? = nil
-    public var id: String { hermesSession.map { "hermes|\($0.profileID)|\($0.sessionID)" } ?? "\(socket)|\(serverPID)|\(paneID)|\(pid)" }
+    // Keeps historical events attached when tmux stops reporting a dead pane's PID.
+    var lastKnownRootPID: Int?
+    public var id: String { hermesSession.map { "hermes|\($0.profileID)|\($0.sessionID)" } ?? "\(socket)|\(serverPID)|\(paneID)|\(lastKnownRootPID ?? pid)" }
     public var location: String { hermesSession.map { "Hermes GUI · \($0.profileName)" } ?? "\(session) · \(window) · \(paneID)" }
     public var project: String { directory.isEmpty ? (hermesSession?.profileName ?? session) : URL(fileURLWithPath: directory).lastPathComponent }
     public init(socket: String, serverPID: Int, session: String, window: String, paneID: String, pid: Int, command: String, directory: String, title: String = "", kind: AgentKind, dead: Bool = false, exitCode: Int? = nil, output: String = "", captureOK: Bool = true) {

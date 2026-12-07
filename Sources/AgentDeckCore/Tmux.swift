@@ -49,7 +49,10 @@ public struct Tmux: Sendable {
     public var executable: String
     public init(executable: String? = nil) { self.executable = executable ?? Command.find("tmux") ?? "/opt/homebrew/bin/tmux" }
     public static let separator = "\u{1f}"
-    public static let format = ["#{pid}", "#{session_name}", "#{window_index}", "#{pane_id}", "#{pane_pid}", "#{pane_current_command}", "#{pane_current_path}", "#{@agentdeck_title}", "#{@agentdeck_kind}", "#{pane_dead}", "#{pane_dead_status}", "#{pane_title}", "#{window_name}", "#{window_layout}", "#{window_zoomed_flag}", "#{pane_index}"].joined(separator: separator)
+    // tmux 3.8 clears pane_pid on exit. Managed panes retain their root PID as
+    // an option. A dead pane discovered without one has no signalable process.
+    static let rootPIDFormat = "#{?pane_pid,#{pane_pid},#{?pane_dead,#{?@agentdeck_root_pid,#{@agentdeck_root_pid},-1},}}"
+    public static let format = ["#{pid}", "#{session_name}", "#{window_index}", "#{pane_id}", rootPIDFormat, "#{pane_current_command}", "#{pane_current_path}", "#{@agentdeck_title}", "#{@agentdeck_kind}", "#{pane_dead}", "#{pane_dead_status}", "#{pane_title}", "#{window_name}", "#{window_layout}", "#{window_zoomed_flag}", "#{pane_index}"].joined(separator: separator)
 
     public static func canonicalSocket(_ path: String) -> String {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
@@ -96,7 +99,12 @@ public struct Tmux: Sendable {
     public static func parse(_ line: String, socket: String, processes: [ProcessEntry], tracked: [String: AgentKind]) -> Pane? {
         let socket = canonicalSocket(socket)
         guard let p = fields(line), let server = Int(p[0]), let pid = Int(p[4]) else { return nil }
-        let key = "\(socket)|\(server)|\(p[3])|\(pid)"
+        let prefix = "\(socket)|\(server)|\(p[3])|"
+        var key = prefix + String(pid)
+        if pid == -1, p[9] == "1" {
+            let previous = tracked.keys.filter { $0.hasPrefix(prefix) }
+            if previous.count == 1 { key = previous[0] }
+        }
         let commandKind = AgentKind.detect(p[5])
         // tmux exposes only the basename. For agy, inspect argv before deciding
         // whether antigravity is a conversation or an ACP/admin/background command.
@@ -106,6 +114,7 @@ public struct Tmux: Sendable {
         let marked = AgentKind(rawValue: p[8])
         guard let kind = marked ?? detected ?? tracked[key] else { return nil }
         var pane = Pane(socket: socket, serverPID: server, session: p[1], window: p[2], paneID: p[3], pid: pid, command: p[5], directory: p[6], title: p[7], kind: kind, dead: p[9] == "1", exitCode: Int(p[10]))
+        if pid == -1 { pane.lastKnownRootPID = Int(key.dropFirst(prefix.count)) }
         pane.agentRunning = kind == .agy ? detected == .agy : detected != nil || marked != nil
         if p.count >= 12 { pane.terminalTitle = p[11] }
         if p.count == 16 {
@@ -177,7 +186,7 @@ public struct Tmux: Sendable {
                         catch { pane.captureOK = false; result.errors.append("\(pane.location)：\(error.localizedDescription)") }
                         pane.contextUsage = TerminalTelemetry.context(pane.output, kind: pane.kind)
                         pane.currentWork = TerminalTelemetry.work(pane.output, kind: pane.kind)
-                        LocalSessionTelemetry.enrich(&pane, processes: processes)
+                        if !pane.dead { LocalSessionTelemetry.enrich(&pane, processes: processes) }
                     }
                     result.panes.append(pane)
                 }
@@ -195,7 +204,7 @@ public struct Tmux: Sendable {
         return result
     }
     public func validate(_ pane: Pane, requireAgent: Bool = false) throws {
-        let value = try call(["display-message", "-p", "-t", pane.paneID, "#{pid}|#{pane_pid}|#{pane_dead}|#{pane_current_command}"], socket: pane.socket).trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "|")
+        let value = try call(["display-message", "-p", "-t", pane.paneID, "#{pid}|\(Self.rootPIDFormat)|#{pane_dead}|#{pane_current_command}"], socket: pane.socket).trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "|")
         guard value.count == 4, value[0] == String(pane.serverPID), value[1] == String(pane.pid) else { throw DeckError.message("这个 pane 已被替换，请刷新后重试。") }
         if requireAgent {
             guard value[2] != "1", pane.agentRunning else { throw DeckError.message("Agent 已退出，未发送输入。") }

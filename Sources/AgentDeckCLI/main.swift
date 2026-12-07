@@ -42,6 +42,7 @@ do {
         let key = try currentPaneKey()
         let parts = key.components(separatedBy: "|")
         let tmux = Tmux()
+        _ = try tmux.call(["set-option", "-pF", "-t", parts[2], "@agentdeck_root_pid", "#{pane_pid}"], socket: parts[0])
         _ = try tmux.call(["set-option", "-p", "-t", parts[2], "@agentdeck_kind", kind.rawValue], socket: parts[0])
         _ = try tmux.call(["set-option", "-p", "-t", parts[2], "@agentdeck_title", option("--title", in: options) ?? ""], socket: parts[0])
         _ = try tmux.call(["set-option", "-p", "-t", parts[2], "remain-on-exit", "on"], socket: parts[0])
