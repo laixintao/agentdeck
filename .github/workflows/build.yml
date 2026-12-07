@@ -42,6 +42,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      - name: Set up Python for bump2version
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - name: Install test and release tools
         run: |
           command -v tmux >/dev/null || brew install tmux
